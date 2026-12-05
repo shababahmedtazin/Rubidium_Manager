@@ -1,0 +1,30 @@
+[
+  {
+    "id": "bd_neir",
+    "country": "Bangladesh",
+    "name": "Bangladesh NEIR",
+    "officialDomain": "neir.btrc.gov.bd",
+    "warning": "Use only the official domain; look-alike sites exist.",
+    "methods": [
+      {
+        "id": "sms",
+        "type": "sms",
+        "label": "Send SMS",
+        "target": "16002",
+        "bodyTemplate": "KYD {IMEI}"
+      },
+      {
+        "id": "dial",
+        "type": "ussd",
+        "label": "Dial *16161#",
+        "target": "*16161#"
+      },
+      {
+        "id": "web",
+        "type": "web",
+        "label": "Open neir.btrc.gov.bd",
+        "target": "https://neir.btrc.gov.bd"
+      }
+    ]
+  }
+]

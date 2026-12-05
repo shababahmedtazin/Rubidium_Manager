@@ -1,0 +1,97 @@
+{
+  "skins": [
+    {
+      "id": "pixel",
+      "name": "Pixel UI",
+      "brands": ["google"],
+      "flavorPrefixes": ["google_"],
+      "format": "pixel"
+    },
+    {
+      "id": "stock_android",
+      "name": "Stock Android",
+      "fingerprintPrefixes": ["Android/"],
+      "flavorPrefixes": ["aosp_"],
+      "format": "aosp"
+    },
+    {
+      "id": "one_ui",
+      "name": "One UI",
+      "requiredProps": ["ro.build.version.oneui"],
+      "versionProps": ["ro.build.version.oneui"],
+      "format": "oneui_int"
+    },
+    {
+      "id": "hyperos",
+      "name": "HyperOS",
+      "requiredProps": ["ro.mi.os.version.name"],
+      "versionProps": ["ro.mi.os.version.name"],
+      "format": "hyperos"
+    },
+    {
+      "id": "miui",
+      "name": "MIUI",
+      "requiredProps": ["ro.miui.ui.version.name"],
+      "versionProps": ["ro.miui.ui.version.name"],
+      "format": "raw"
+    },
+    {
+      "id": "coloros",
+      "name": "ColorOS",
+      "brands": ["oppo"],
+      "requiredProps": ["ro.build.version.oplusrom"],
+      "versionProps": ["ro.build.version.oplusrom"],
+      "format": "raw"
+    },
+    {
+      "id": "realme_ui",
+      "name": "realme UI",
+      "requiredProps": ["ro.build.version.realmeui"],
+      "versionProps": ["ro.build.version.realmeui"],
+      "format": "raw"
+    },
+    {
+      "id": "oxygenos",
+      "name": "OxygenOS",
+      "brands": ["oneplus"],
+      "requiredProps": ["ro.build.version.oplusrom"],
+      "versionProps": ["ro.build.version.oplusrom"],
+      "format": "raw"
+    },
+    {
+      "id": "vivo_os",
+      "name": "Funtouch OS",
+      "requiredProps": ["ro.vivo.os.name"],
+      "versionProps": ["ro.vivo.os.version"],
+      "format": "vivo_os"
+    },
+    {
+      "id": "emui",
+      "name": "EMUI",
+      "requiredProps": ["ro.build.version.emui"],
+      "versionProps": ["ro.build.version.emui"],
+      "format": "strip_emotionui"
+    },
+    {
+      "id": "magicos",
+      "name": "MagicOS",
+      "requiredProps": ["ro.build.version.magic"],
+      "versionProps": ["ro.build.version.magic"],
+      "format": "raw"
+    },
+    {
+      "id": "motorola",
+      "name": "Motorola",
+      "manufacturers": ["motorola"],
+      "format": "motorola"
+    },
+    {
+      "id": "nothing_os",
+      "name": "Nothing OS",
+      "brands": ["nothing", "cmf"],
+      "manufacturers": ["nothing", "cmf"],
+      "versionProps": ["ro.build.version.nothing", "ro.nothing.os.version"],
+      "format": "nothing_os"
+    }
+  ]
+}

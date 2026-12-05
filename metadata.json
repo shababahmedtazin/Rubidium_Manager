@@ -1,0 +1,6 @@
+{
+  "name": "Rubidium",
+  "description": "Native Android system monitor, file manager, and storage cleaner.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

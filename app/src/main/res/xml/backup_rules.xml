@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="file" path="rubidium_vault" />
+    <exclude domain="file" path="datastore/rubidium_imei_store.preferences_pb" />
+    <exclude domain="sharedpref" path="rubidium_identity_prefs.xml" />
+</full-backup-content>

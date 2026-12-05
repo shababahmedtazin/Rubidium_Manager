@@ -1,0 +1,116 @@
+<resources>
+    <string name="app_name">Rubidium</string>
+
+    <!-- Floating Dock Tabs -->
+    <string name="tab_now">Now</string>
+    <string name="tab_tools">Tools</string>
+    <string name="tab_files">Files</string>
+    <string name="tab_clean">Clean</string>
+    <string name="tab_apps">Apps</string>
+
+    <!-- Secondary Destinations -->
+    <string name="screen_settings">Settings</string>
+    <string name="screen_design_lab">Design Lab</string>
+
+    <!-- Placeholders & Actions -->
+    <string name="deck_action_settings">Open Settings</string>
+    <string name="deck_action_selection_demo">Toggle Selection Capsule</string>
+
+    <!-- Common States -->
+    <string name="action_retry">Retry</string>
+    <string name="action_close">Close</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_confirm">Confirm</string>
+    <string name="action_reset">Reset</string>
+    <string name="state_loading">Syncing data…</string>
+    <string name="state_error_title">Read Fault Detected</string>
+    <string name="state_error_subtitle">Signal interrupted. Tap retry to re-sync.</string>
+    <string name="selection_capsule_label">%1$d Selected</string>
+    <string name="selection_capsule_clear">Clear</string>
+    <string name="selection_capsule_action">Archive</string>
+
+    <!-- Now Home Screen -->
+    <string name="now_plate_title">What needs doing?</string>
+    <string name="now_search_placeholder">Search tools, apps, files…</string>
+    <string name="now_needs_attention">Needs attention</string>
+    <string name="now_your_tools">Your tools</string>
+    <string name="now_all_tools">All tools</string>
+    <string name="now_pick_up">Pick up where you left off</string>
+    <string name="now_all_clear_title">All clear</string>
+    <string name="now_all_clear_subtitle">Nothing urgent right now. Storage and thermals look steady.</string>
+
+    <!-- Live Performance Screen -->
+    <string name="perf_title">Live Performance</string>
+    <string name="perf_micro_label">RB-PERF • RANDOM-WALK TELEMETRY</string>
+    <string name="perf_tab_cpu">CPU</string>
+    <string name="perf_tab_ram">RAM</string>
+    <string name="perf_tab_network">Network</string>
+    <string name="perf_tab_thermal">Thermal</string>
+    <string name="perf_tab_processes">Processes</string>
+    <string name="perf_process_search_hint">Filter name or PID…</string>
+    <string name="perf_process_stop">Stop Process</string>
+    <string name="perf_process_stop_note">Stop is disabled in read-only sandbox telemetry mode (Android API restriction).</string>
+
+    <!-- Files Home -->
+    <string name="files_storage_subtitle">STORAGE ALLOCATION MATRIX</string>
+    <string name="files_categories_title">Categories</string>
+    <string name="files_categories_micro">INDEXED BY MIME</string>
+    <string name="files_quick_title">Quick Views</string>
+    <string name="files_quick_micro">SMART COLLECTIONS</string>
+    <string name="files_dup_finder_title">Duplicate Finder</string>
+    <string name="files_dup_finder_micro">HASH CLUSTER AUDIT</string>
+    <string name="files_browse_all">Browse all files</string>
+    <string name="files_search_hint">Search files</string>
+
+    <!-- File Browser -->
+    <string name="browser_search_hint">Search folder or filter…</string>
+    <string name="browser_empty_title">Directory Empty</string>
+    <string name="browser_empty_subtitle">No files or folders match here. Paste items or clear search.</string>
+    <string name="browser_sort_title">Sort Files</string>
+    <string name="browser_sort_sub">ORDER &amp; DIRECTION</string>
+    <string name="browser_paste_here">Paste Here</string>
+    <string name="browser_details_title">Item Details</string>
+    <string name="browser_details_sub">INODE METADATA</string>
+    <string name="browser_more_title">Selection Actions</string>
+    <string name="browser_more_sub">BATCH OPERATIONS</string>
+    <string name="browser_cut">Cut</string>
+    <string name="browser_copy">Copy</string>
+    <string name="browser_delete">Delete</string>
+    <string name="browser_share">Share</string>
+    <string name="browser_more">More</string>
+    <string name="browser_rename">Rename</string>
+    <string name="browser_details">Details</string>
+    <string name="browser_compress">Compress (.zip)</string>
+
+    <!-- Duplicate Finder -->
+    <string name="dup_title">Duplicate Finder</string>
+    <string name="dup_micro">RB-DUP • CONTENT HASHES</string>
+    <string name="dup_reclaimable">RECLAIMABLE SPACE</string>
+    <string name="dup_smart_select">Smart Select</string>
+    <string name="dup_confirm_title">Move Duplicates to Trash</string>
+    <string name="dup_confirm_sub">30-DAY RECOVERY RETENTION</string>
+
+    <!-- Apps, Usage Insights & Backup -->
+    <string name="apps_title">Apps</string>
+    <string name="apps_uninstall">Uninstall</string>
+    <string name="apps_search_hint">Search apps or packages…</string>
+    <string name="apps_usage_insights">Usage Insights</string>
+    <string name="apps_backup_restore">Backup &amp; Restore</string>
+
+    <!-- Lab Section -->
+    <string name="lab_device_info">Device Info</string>
+    <string name="lab_battery">Battery</string>
+    <string name="lab_sensors">Sensors</string>
+    <string name="lab_display">Display</string>
+    <string name="lab_thermal">Thermal</string>
+
+    <!-- Used-Phone Tools -->
+    <string name="tools_group_used_phone">Used-phone tools</string>
+    <string name="used_spec_check_title">Spec Authenticity Check</string>
+    <string name="used_spec_check_question">Does this phone match its official specs?</string>
+    <string name="used_battery_log_title">Battery Log</string>
+    <string name="used_data_usage_title">Data Usage Tracker</string>
+    <string name="used_condition_report_title">Condition Report</string>
+    <string name="used_check_title">Used phone check</string>
+    <string name="used_check_subtitle">Guided 9-step buyer &amp; seller inspection</string>
+</resources>
