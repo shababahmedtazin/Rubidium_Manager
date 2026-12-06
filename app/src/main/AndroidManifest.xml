@@ -99,6 +99,22 @@
         android:supportsRtl="true"
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.Rubidium">
+        <!-- Crash fix — the app never uses EmojiCompat, but the emoji2
+             library's App Startup initializer runs before
+             Application.onCreate and throws NoClassDefFoundError
+             (BundledEmojiCompatConfig is not a dependency), killing the
+             app on tap with no UI. Remove that one initializer; the
+             other startup initializers (WorkManager, etc.) stay. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
         <activity
             android:name="com.shabab.rubidium.MainActivity"
             android:exported="true"
