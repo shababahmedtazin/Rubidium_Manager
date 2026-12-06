@@ -3,7 +3,20 @@
     <cache-path
         name="exports"
         path="exports/" />
+    <!-- W7.4 — APK share cache (cacheDir/share/<label>_<version>.apk). -->
+    <cache-path
+        name="share"
+        path="share/" />
+    <!-- W10.1 — report share cache (cacheDir/reports/, pruned after 24 h). -->
+    <cache-path
+        name="reports"
+        path="reports/" />
     <files-path
         name="saved_reports"
         path="reports/" />
+    <!-- W8.2 — share / open-with for files on internal + SD storage.
+         external-path "." covers every volume the file index walks. -->
+    <external-path
+        name="external"
+        path="." />
 </paths>

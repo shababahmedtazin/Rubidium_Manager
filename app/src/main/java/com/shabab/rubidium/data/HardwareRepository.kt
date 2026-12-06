@@ -6,6 +6,7 @@ import com.shabab.rubidium.data.model.DeviceInfoSnapshot
 import com.shabab.rubidium.data.model.DisplayCalibration
 import com.shabab.rubidium.data.model.DisplayPanelInfo
 import com.shabab.rubidium.data.model.DisplayPreset
+import com.shabab.rubidium.data.model.SystemBrightnessState
 import com.shabab.rubidium.data.model.LabHubSummary
 import com.shabab.rubidium.data.model.ResourceState
 import com.shabab.rubidium.data.model.SensorRate
@@ -19,10 +20,16 @@ interface HardwareRepository {
     fun observeSensors(rate: SensorRate): Flow<ResourceState<List<SensorReading>>>
     fun observeDisplayPanel(): Flow<DisplayPanelInfo>
     fun observeDisplayCalibration(): Flow<DisplayCalibration>
+    fun observeSystemBrightness(): Flow<SystemBrightnessState>
+
+    suspend fun setSystemBrightness(value255: Int): Result<Unit>
+
+    /** Switches Auto/Manual brightness mode. Also needs WRITE_SETTINGS. */
+    suspend fun setSystemBrightnessAuto(auto: Boolean): Result<Unit>
 
     suspend fun setChargingSimulation(charging: Boolean)
     suspend fun setChargerTypeSimulation(chargerType: BatteryChargerType)
-    suspend fun resetBatterySessionStats()
+    suspend fun resetBatterySessionStats(clearHealthHistory: Boolean = false)
     suspend fun setChargeLimitAlert(percent: Int)
     suspend fun resetSensorMinMax(sensorId: String)
     suspend fun runSensorTest(sensorId: String): Result<Boolean>

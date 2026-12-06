@@ -80,3 +80,37 @@ fun ImmersiveTestEffect(
         }
     }
 }
+
+/**
+ * W4.4 — per-window maximum brightness for colour-critical tests (LCD
+ * colour / dead pixel, burn-in). Sets the window's screenBrightness to
+ * 1f while enabled and restores the previous value on dispose; no
+ * permission needed (window attribute, not the system setting). Applied
+ * to the same windows [ImmersiveTestEffect] targets (dialog + activity),
+ * so it reaches the test surface in both hosts.
+ */
+@Composable
+fun MaxBrightnessEffect(enabled: Boolean) {
+    val view = LocalView.current
+
+    DisposableEffect(view, enabled) {
+        if (!enabled) {
+            onDispose {}
+        } else {
+            val windows = resolveTargetWindows(view)
+            val previous = windows.map { it.attributes.screenBrightness }
+            windows.forEach { win ->
+                val attrs = win.attributes
+                attrs.screenBrightness = 1f
+                win.attributes = attrs
+            }
+            onDispose {
+                windows.forEachIndexed { index, win ->
+                    val attrs = win.attributes
+                    attrs.screenBrightness = previous[index]
+                    win.attributes = attrs
+                }
+            }
+        }
+    }
+}

@@ -60,4 +60,12 @@ interface DeviceIdentityRepository {
     fun observeIdentity(): Flow<DeviceIdentitySnapshot>
     suspend fun refreshSnapshot(): DeviceIdentitySnapshot
     fun isEncryptedAtRest(): Boolean
+
+    /**
+     * W2.4 — writes identity-dump.json to the app files dir and returns
+     * its absolute path. Default: unsupported (Fake / preview repos).
+     * The dump never contains IMEI/serial.
+     */
+    suspend fun writeIdentityDump(): Result<String> =
+        Result.failure(UnsupportedOperationException("Identity dump is not supported by this repository"))
 }

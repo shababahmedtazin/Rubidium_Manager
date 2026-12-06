@@ -38,4 +38,14 @@ class FakeScreenshotRepositoryTest {
         val afterUndo = (repo.observeScreenshots().first() as ResourceState.Success).data
         assertEquals(initial.size, afterUndo.size)
     }
+
+    @Test
+    fun `auto organize reports nothing to move for already organized seeds`() = runBlocking {
+        // W8.5.4 — the seeds are already in their albums (album matches the
+        // filename), so the Fake returns an empty map and the ViewModel
+        // reports "Already organized".
+        val repo = FakeScreenshotRepository()
+        val counts = repo.autoOrganizeAll().getOrThrow()
+        assertTrue(counts.isEmpty())
+    }
 }

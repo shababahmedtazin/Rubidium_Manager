@@ -35,6 +35,15 @@ interface PreferencesRepository {
     suspend fun setDeviceNameOverride(name: String)
     suspend fun setSystemUiOverride(name: String)
     suspend fun setSimulatedAvailability(mode: SimulatedAvailability)
+    suspend fun setBatteryMonitorEnabled(enabled: Boolean)
+    suspend fun setSoundMeterCalibrationOffsetDb(offsetDb: Float)
+    /**
+     * W6.6 — speed-test provider + disclosure flag. Default no-op bodies so
+     * the in-memory test repositories (which do not persist) keep compiling;
+     * DataStorePreferencesRepository overrides both with real persistence.
+     */
+    suspend fun setSpeedTestProviderId(providerId: String) {}
+    suspend fun setSpeedTestDisclosureShown(shown: Boolean) {}
     suspend fun recordRecentTool(toolId: String)
     suspend fun resetDefaults()
 }

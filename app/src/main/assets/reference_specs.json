@@ -1,67 +1,134 @@
 [
   {
-    "modelCode": "RB-2026",
-    "marketingName": "Rubidium Reference Phone",
-    "officialRamOptionsGb": [8, 12],
-    "officialStorageOptionsGb": [128, 256],
-    "chipset": "RB-8400G",
-    "displayResolution": "2400 × 1080",
-    "refreshRatesHz": [60, 120],
-    "batteryCapacityMah": 5000,
-    "cameraCount": 4,
-    "hasNfc": true,
-    "has5g": true
-  },
-  {
     "modelCode": "Pixel 8",
     "marketingName": "Google Pixel 8",
-    "officialRamOptionsGb": [8],
-    "officialStorageOptionsGb": [128, 256],
+    "officialRamOptionsGb": [
+      8
+    ],
+    "officialStorageOptionsGb": [
+      128,
+      256
+    ],
     "chipset": "Google Tensor G3",
-    "displayResolution": "2400 × 1080",
-    "refreshRatesHz": [60, 120],
+    "displayResolution": "1080 × 2400",
+    "refreshRatesHz": [
+      60,
+      120
+    ],
     "batteryCapacityMah": 4575,
     "cameraCount": 3,
     "hasNfc": true,
-    "has5g": true
+    "has5g": true,
+    "ipRating": "IP68",
+    "releaseYear": 2023,
+    "verified": true,
+    "verifiedSource": "GSMArena / PhoneArena (checked 2026-12-06)"
   },
   {
     "modelCode": "SM-S928B",
     "marketingName": "Samsung Galaxy S24 Ultra",
-    "officialRamOptionsGb": [12],
-    "officialStorageOptionsGb": [256, 512, 1024],
+    "officialRamOptionsGb": [
+      12
+    ],
+    "officialStorageOptionsGb": [
+      256,
+      512,
+      1024
+    ],
     "chipset": "Snapdragon 8 Gen 3",
-    "displayResolution": "3120 × 1440",
-    "refreshRatesHz": [1, 120],
+    "displayResolution": "1440 × 3120",
+    "refreshRatesHz": [
+      1,
+      120
+    ],
     "batteryCapacityMah": 5000,
     "cameraCount": 5,
     "hasNfc": true,
-    "has5g": true
+    "has5g": true,
+    "ipRating": "IP68",
+    "releaseYear": 2024,
+    "verified": true,
+    "verifiedSource": "GSMArena / PhoneArena (checked 2026-12-06)"
   },
   {
     "modelCode": "A065",
     "marketingName": "Nothing Phone (2)",
-    "officialRamOptionsGb": [8, 12],
-    "officialStorageOptionsGb": [128, 256, 512],
+    "officialRamOptionsGb": [
+      8,
+      12
+    ],
+    "officialStorageOptionsGb": [
+      128,
+      256,
+      512
+    ],
     "chipset": "Snapdragon 8+ Gen 1",
-    "displayResolution": "2412 × 1080",
-    "refreshRatesHz": [1, 120],
+    "displayResolution": "1080 × 2412",
+    "refreshRatesHz": [
+      1,
+      120
+    ],
     "batteryCapacityMah": 4700,
     "cameraCount": 3,
     "hasNfc": true,
-    "has5g": true
+    "has5g": true,
+    "ipRating": "IP54",
+    "releaseYear": 2023,
+    "verified": true,
+    "verifiedSource": "GSMArena / PhoneArena (checked 2026-12-06)"
   },
   {
     "modelCode": "CPH2581",
     "marketingName": "OnePlus 12",
-    "officialRamOptionsGb": [12, 16, 24],
-    "officialStorageOptionsGb": [256, 512, 1024],
+    "officialRamOptionsGb": [
+      12,
+      16,
+      24
+    ],
+    "officialStorageOptionsGb": [
+      256,
+      512,
+      1024
+    ],
     "chipset": "Snapdragon 8 Gen 3",
-    "displayResolution": "3168 × 1440",
-    "refreshRatesHz": [1, 120],
+    "displayResolution": "1440 × 3168",
+    "refreshRatesHz": [
+      1,
+      120
+    ],
     "batteryCapacityMah": 5400,
     "cameraCount": 4,
     "hasNfc": true,
-    "has5g": true
+    "has5g": true,
+    "ipRating": "IP65",
+    "releaseYear": 2024,
+    "verified": true,
+    "verifiedSource": "GSMArena / PhoneArena (checked 2026-12-06)"
+  },
+  {
+    "modelCode": "A069",
+    "marketingName": "Nothing Phone (4a)",
+    "officialRamOptionsGb": [
+      8,
+      12
+    ],
+    "officialStorageOptionsGb": [
+      128,
+      256
+    ],
+    "chipset": "Snapdragon 7s Gen 4",
+    "displayResolution": "1224 × 2720",
+    "refreshRatesHz": [
+      60,
+      120
+    ],
+    "batteryCapacityMah": 5080,
+    "cameraCount": 4,
+    "hasNfc": true,
+    "has5g": true,
+    "ipRating": "IP64",
+    "releaseYear": 2026,
+    "verified": true,
+    "verifiedSource": "PhoneArena / GSMArena (checked 2026-12-06)"
   }
 ]

@@ -71,7 +71,13 @@ data class InputDeviceEntry(
     val isExternal: Boolean,
     val statusLabel: String,
     val touchDimensions: String? = null,
-    val descriptorHash: String = ""
+    val descriptorHash: String = "",
+    /** True for software/virtual devices (API 31+); shown in the detail sheet. */
+    val isVirtual: Boolean = false,
+    /** Gamepad/joystick controller number, 0 when not a controller. */
+    val controllerNumber: Int = 0,
+    /** Whether the device's own vibrator reports a vibrator. */
+    val hasVibrator: Boolean = false
 )
 
 data class KeyEventRecord(
@@ -84,7 +90,9 @@ data class KeyEventRecord(
 
 data class InputModuleTelemetry(
     val availability: LabAvailability,
-    val maxSupportedPointers: Int,
+    /** Hardware max simultaneous pointers. Null = no public Android API
+     *  exposes it; the UI shows the max seen in the session instead. */
+    val maxSupportedPointers: Int?,
     val touchLatencyValue: String,
     val touchLatencyInfoTitle: String,
     val touchLatencyInfoBody: String,

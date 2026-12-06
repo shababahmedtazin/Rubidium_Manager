@@ -110,9 +110,9 @@ data class LabSpecSearchHit(
     val matchingRows: List<LabSpecEntry>
 )
 
-enum class LabReportFormat(val label: String, val extension: String) {
-    TEXT("Text", "txt"),
-    HTML("HTML", "html"),
-    PDF("PDF", "pdf"),
-    JSON("JSON", "json")
+enum class LabReportFormat(val label: String, val extension: String, val mimeType: String) {
+    TEXT("Text", "txt", "text/plain"),
+    HTML("HTML", "html", "text/html"),
+    PDF("PDF", "pdf", "application/pdf"),
+    JSON("JSON", "json", "application/json")
 }
