@@ -436,6 +436,16 @@ internal fun TestLiveScope.HeadsetAudioTest(
     val testedModes = remember { mutableStateListOf<SpeakerRouteMode>() }
     var playbackJob by remember { mutableStateOf<Job?>(null) }
     var callBlockedNotice by remember { mutableStateOf(false) }
+    // W5.5 — same STREAM_MUSIC volume-0 guard as the speaker test: a
+    // silent tone would wrongly Fail the headset. Checked on entry, on
+    // resume, and at every Play tap.
+    var musicVolumeZero by remember { mutableStateOf(false) }
+
+    fun checkMusicVolume() {
+        musicVolumeZero = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
+    }
+
+    LaunchedEffect(Unit) { checkMusicVolume() }
 
     val selectedDeviceInfo = remember(selectedDeviceId, connectedPairs) {
         connectedPairs.firstOrNull { it.first.id == selectedDeviceId }?.second
@@ -476,6 +486,7 @@ internal fun TestLiveScope.HeadsetAudioTest(
                 stopPlayback()
             } else if (event == Lifecycle.Event.ON_RESUME && devicesOverride == null) {
                 connectedPairs = queryHeadsetDevices(audioManager, AudioManager.GET_DEVICES_OUTPUTS)
+                checkMusicVolume()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -493,7 +504,11 @@ internal fun TestLiveScope.HeadsetAudioTest(
         stopPlayback()
         val callBusy = audioManager?.mode == AudioManager.MODE_IN_CALL ||
             audioManager?.mode == AudioManager.MODE_RINGTONE
-        if (callBusy) {
+        // W5.5 — re-check at tap time: refuse a silent tone.
+        checkMusicVolume()
+        if (musicVolumeZero) {
+            callBlockedNotice = false
+        } else if (callBusy) {
             callBlockedNotice = true
         } else {
             callBlockedNotice = false
@@ -551,13 +566,40 @@ internal fun TestLiveScope.HeadsetAudioTest(
                 }
                 Spacer(Modifier.height(spacing.xs))
                 Text(
-                    text = "Headset playback begins at 20% and ramps over 1 second. Stops immediately on pause, Back, unplug, or incoming calls.",
+                    text = "Headset playback begins at 20% and ramps over 1.5 seconds. Stops immediately on pause, Back, unplug, or incoming calls.",
                     style = typography.body,
                     color = colors.muted
                 )
                 if (callBlockedNotice) {
                     Spacer(Modifier.height(spacing.sm))
                     LabPill(text = "Paused — phone call active", hue = colors.warn)
+                }
+                // W5.5 — media volume 0: the tone would be silent.
+                if (musicVolumeZero) {
+                    Spacer(Modifier.height(spacing.sm))
+                    LabPill(
+                        text = "Raise your volume — media volume is 0",
+                        hue = colors.warn,
+                        testTag = "headset_volume_zero_pill"
+                    )
+                    Spacer(Modifier.height(spacing.sm))
+                    InkButton(
+                        text = "Raise volume",
+                        testTag = "headset_raise_volume_btn",
+                        variant = InkButtonVariant.QUIET,
+                        onClick = {
+                            triggerHaptic(false)
+                            runCatching {
+                                audioManager?.adjustStreamVolume(
+                                    AudioManager.STREAM_MUSIC,
+                                    AudioManager.ADJUST_RAISE,
+                                    AudioManager.FLAG_SHOW_UI
+                                )
+                            }
+                            checkMusicVolume()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
@@ -692,9 +734,11 @@ internal fun TestLiveScope.HeadsetAudioTest(
                 Spacer(Modifier.height(spacing.xs))
                 InkSlider(
                     value = targetVolume,
-                    onValueChange = { targetVolume = it.coerceIn(0.05f, 1f) },
+                    // W5.5 — same 80% safety cap as the speaker test;
+                    // full-scale tones into earphones are a hearing risk.
+                    onValueChange = { targetVolume = it.coerceIn(0.05f, 0.8f) },
                     testTag = "headset_audio_volume_slider",
-                    valueRange = 0.05f..1f,
+                    valueRange = 0.05f..0.8f,
                     onColor = colors.hardwareHue
                 )
                 if (isPlaying && rampProgress < 0.99f) {
@@ -709,7 +753,9 @@ internal fun TestLiveScope.HeadsetAudioTest(
                     variant = if (isPlaying) InkButtonVariant.INK else InkButtonVariant.SIGNAL,
                     hue = if (isPlaying) null else colors.hardwareHue,
                     icon = if (isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                    enabled = availableDevices.isNotEmpty() || isPlaying,
+                    // W5.5 — blocked while media volume is 0 (silent tone
+                    // would wrongly Fail the headset); Stop stays enabled.
+                    enabled = (availableDevices.isNotEmpty() || isPlaying) && (isPlaying || !musicVolumeZero),
                     onClick = {
                         triggerHaptic(false)
                         if (isPlaying) stopPlayback() else startPlayback()

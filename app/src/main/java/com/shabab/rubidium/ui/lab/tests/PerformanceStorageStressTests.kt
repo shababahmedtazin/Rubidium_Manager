@@ -1,5 +1,7 @@
 package com.shabab.rubidium.ui.lab.tests
 
+import android.content.Context
+import android.os.PowerManager
 import android.os.StatFs
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -37,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.window.Dialog
+import com.shabab.rubidium.data.model.TestStatus
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
@@ -52,11 +55,11 @@ import com.shabab.rubidium.ui.design.lab.SpecRow
 import com.shabab.rubidium.ui.design.modifiers.rememberInstrumentHaptic
 import com.shabab.rubidium.ui.design.shapes.RubidiumShape
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -98,8 +101,8 @@ fun TestLiveScope.StorageSpeedTest(
         availableBytesOverride ?: runCatching { StatFs(context.cacheDir.absolutePath).availableBytes }.getOrDefault(0L)
     }
     val freeMb = (freeBytes / (1024L * 1024L)).toInt().coerceAtLeast(0)
-    val requiredMb = selectedSizeMb + 32
-    val hasEnoughSpace = freeBytes >= (selectedSizeMb.toLong() * 1024L * 1024L + 32L * 1024L * 1024L)
+    val requiredMb = selectedSizeMb * 2
+    val hasEnoughSpace = freeBytes >= (selectedSizeMb.toLong() * 2L * 1024L * 1024L)
 
     val stopFlag = remember { AtomicBoolean(false) }
     val abortReasonRef = remember { AtomicReference<String?>(null) }
@@ -137,8 +140,29 @@ fun TestLiveScope.StorageSpeedTest(
         }
     }
 
+    PerformanceBackgroundAbortEffect(enabled = isRunning) {
+        cancelStorageTest("Stopped automatically: app went to background")
+    }
+
+    val checkStorageGuardAndRefuse: () -> Boolean = {
+        val decision = decidePerformanceGuard(
+            PerformanceGuardInputs(
+                batteryPct = safety.batteryPct,
+                isCharging = safety.isCharging,
+                isThermalSevereOrHigher = safety.isThermalSevereOrHigher
+            )
+        )
+        if (decision is PerformanceGuardDecision.Refuse) {
+            phaseLabel = decision.note
+            completeTest(TestStatus.SKIPPED, decision.note)
+            false
+        } else {
+            true
+        }
+    }
+
     val startStorageTest: () -> Unit = {
-        if (!isRunning && hasEnoughSpace) {
+        if (!isRunning && hasEnoughSpace && checkStorageGuardAndRefuse()) {
             triggerHaptic(false)
             stopFlag.set(false)
             abortReasonRef.set(null)
@@ -171,6 +195,9 @@ fun TestLiveScope.StorageSpeedTest(
 
                 if (res.abortedReason != null) {
                     phaseLabel = res.abortedReason
+                    if (res.abortedReason.startsWith("Insufficient free space")) {
+                        completeTest(TestStatus.SKIPPED, res.abortedReason)
+                    }
                     triggerHaptic(false)
                 } else {
                     phaseLabel = "Completed ${res.selectedSizeMb} MB benchmark · Temp file deleted"
@@ -263,7 +290,7 @@ fun TestLiveScope.StorageSpeedTest(
                     Panel(hue = colors.danger, testTag = "storage_insufficient_space_warning") {
                         val fg = colors.onHue(colors.danger)
                         Text(
-                            text = "Need at least $requiredMb MB free (including 32 MB safety headroom), only $freeMb MB available.",
+                            text = "Need at least $requiredMb MB free (2× the test size), only $freeMb MB available.",
                             style = typography.body,
                             color = fg
                         )
@@ -358,6 +385,15 @@ fun TestLiveScope.StorageSpeedTest(
                             value = "${res.randWriteIops} IOPS",
                             testTag = "storage_rand_write_iops"
                         )
+                        if (res.readMayIncludeCache) {
+                            Spacer(Modifier.height(spacing.sm))
+                            Text(
+                                text = "Sequential read may include cache — the page-cache drop call is unavailable on this phone.",
+                                style = typography.label,
+                                color = colors.muted,
+                                modifier = Modifier.testTag("storage_read_cache_note")
+                            )
+                        }
                     }
                 }
             }
@@ -382,6 +418,7 @@ fun TestLiveScope.StressTest(
     lowMemoryOverride: Boolean? = null,
     syntheticThrottleSampleOverride: Pair<Float, Float>? = null
 ) {
+    val context = LocalContext.current
     val colors = RubidiumTheme.colors
     val spacing = RubidiumTheme.spacing
     val sizes = RubidiumTheme.sizes
@@ -397,6 +434,13 @@ fun TestLiveScope.StressTest(
         lowMemoryOverride = lowMemoryOverride
     )
     val latestSafety by rememberUpdatedState(safety)
+    val stressGuardDecision = decidePerformanceGuard(
+        PerformanceGuardInputs(
+            batteryPct = safety.batteryPct,
+            isCharging = safety.isCharging,
+            isThermalSevereOrHigher = safety.isThermalSevereOrHigher
+        )
+    )
 
     var showConfirmDialog by remember { mutableStateOf(false) }
     var isRunning by remember { mutableStateOf(false) }
@@ -415,7 +459,9 @@ fun TestLiveScope.StressTest(
     LaunchedEffect(safety.thermalStatus, safety.lowMemoryWarning, isRunning) {
         if (isRunning) {
             if (safety.isThermalSevereOrHigher) {
-                abortReasonRef.compareAndSet(null, "Stopped automatically: thermal status ${safety.thermalStatusLabel}")
+                // Flag only: the sampler loop composes the full
+                // "Stopped early: thermal limit reached at XX °C after mm:ss"
+                // message with the temperature and elapsed time it knows.
                 stopFlag.set(true)
             } else if (safety.lowMemoryWarning) {
                 abortReasonRef.compareAndSet(null, "Stopped automatically: low-memory warning")
@@ -462,25 +508,20 @@ fun TestLiveScope.StressTest(
                 val threads = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
                 val workerRunning = AtomicBoolean(true)
                 val totalOps = AtomicLong(0L)
-                val sortSource = IntArray(4_096) { (it * 1103515245 + 12345) }
+                // Mix of the full-size W3.5 CPU workloads, one set per thread.
+                val workloadSet = CpuWorkloadSet()
+                val threadWorkloads = List(threads) { workloadSet.workloadsForThread() }
 
                 val workers = (0 until threads).map { threadId ->
                     Thread({
-                        val digest = MessageDigest.getInstance("SHA-256")
-                        val hashBlock = ByteArray(8_192) { ((it + threadId) and 0xFF).toByte() }
-                        val sortWork = IntArray(sortSource.size)
+                        val workloads = threadWorkloads[threadId]
                         var seed = threadId * 31 + 1
+                        var kindIdx = threadId % workloads.size
                         var sink = 0
                         while (workerRunning.get() && !stopFlag.get()) {
-                            sink = sink xor PerformanceComputeKernels.runKernelOnce(
-                                kind = CpuKernelKind.entries[seed.and(3)],
-                                digest = digest,
-                                hashBlock = hashBlock,
-                                sortSource = sortSource,
-                                sortWork = sortWork,
-                                seed = seed
-                            )
+                            sink = sink xor workloads[kindIdx].runOnce(seed)
                             seed += 1
+                            kindIdx = (kindIdx + 1) % workloads.size
                             totalOps.incrementAndGet()
                         }
                         if (sink == Int.MIN_VALUE) totalOps.addAndGet(0L)
@@ -488,13 +529,16 @@ fun TestLiveScope.StressTest(
                 }
 
                 val totalMs = durationSeconds.coerceAtLeast(1) * 1000L
-                val tickMs = if (totalMs >= 10_000L) 500L else (totalMs / 6L).coerceAtLeast(50L)
+                val tickMs = if (totalMs >= 10_000L) 1_000L else (totalMs / 6L).coerceAtLeast(50L)
                 val startNs = System.nanoTime()
                 var lastSampleNs = startNs
                 var lastOps = 0L
                 val throughputSamples = mutableListOf<Float>()
                 val temps = mutableListOf(latestSafety.temperatureC)
                 val clocks = mutableListOf<Float>()
+                val freqPctSamples = mutableListOf<Float>()
+                var lastHeadroom: Float? = null
+                val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
 
                 try {
                     while (!stopFlag.get()) {
@@ -512,6 +556,10 @@ fun TestLiveScope.StressTest(
 
                         val snap = latestSafety
                         temps.add(snap.temperatureC)
+                        // W3.5 1 s sampling: headroom (W3.4) + avg CPU freq % (W3.1).
+                        runCatching { powerManager?.getThermalHeadroom(10) }.getOrNull()
+                            ?.takeIf { !it.isNaN() }?.let { lastHeadroom = it }
+                        readCpuFreqLoadPercent()?.let { freqPctSamples.add(it) }
                         if (snap.temperatureC > peakTempC) peakTempC = snap.temperatureC
 
                         val clockVal = if (snap.cpuClockAvgMhz > 0) {
@@ -532,7 +580,16 @@ fun TestLiveScope.StressTest(
                         clockSeries = if (clocks.size >= 2) clocks.toList() else listOf(initClk, clockVal)
 
                         if (snap.isThermalSevereOrHigher) {
-                            abortReasonRef.compareAndSet(null, "Stopped automatically: thermal status ${snap.thermalStatusLabel}")
+                            val mm = elapsedMs / 60_000L
+                            val ss = (elapsedMs % 60_000L) / 1_000L
+                            abortReasonRef.compareAndSet(
+                                null,
+                                String.format(
+                                    Locale.US,
+                                    "Stopped early: thermal limit reached at %.1f °C after %02d:%02d",
+                                    snap.temperatureC, mm, ss
+                                )
+                            )
                             stopFlag.set(true)
                         } else if (snap.lowMemoryWarning) {
                             abortReasonRef.compareAndSet(null, "Stopped automatically: low-memory warning")
@@ -541,11 +598,26 @@ fun TestLiveScope.StressTest(
                     }
                 } finally {
                     workerRunning.set(false)
-                    withContext(Dispatchers.IO) {
-                        workers.forEach { runCatching { it.join(800L) } }
+                    // Suspended cleanup must survive cancellation.
+                    withContext(NonCancellable) {
+                        withContext(Dispatchers.IO) {
+                            workers.forEach { runCatching { it.join(800L) } }
+                        }
                     }
                 }
 
+                if (abortReasonRef.get() == null && stopFlag.get()) {
+                    val elapsedAtStopMs = (System.nanoTime() - startNs) / 1_000_000L
+                    val mm = elapsedAtStopMs / 60_000L
+                    val ss = (elapsedAtStopMs % 60_000L) / 1_000L
+                    abortReasonRef.set(
+                        String.format(
+                            Locale.US,
+                            "Stopped early: thermal limit reached at %.1f °C after %02d:%02d",
+                            latestSafety.temperatureC, mm, ss
+                        )
+                    )
+                }
                 val aborted = abortReasonRef.get()
                 isRunning = false
 
@@ -555,9 +627,12 @@ fun TestLiveScope.StressTest(
                         if (peak > 0f) (((peak - end) / peak) * 100f).coerceIn(0f, 100f) else 0f
                     }
                     throughputSamples.size >= 4 -> {
-                        val earlyAvg = throughputSamples.take((throughputSamples.size / 3).coerceAtLeast(1)).average().toFloat()
-                        val lateAvg = throughputSamples.takeLast((throughputSamples.size / 3).coerceAtLeast(1)).average().toFloat()
-                        if (earlyAvg > 0f) (((earlyAvg - lateAvg) / earlyAvg) * 100f).coerceIn(0f, 100f) else 0f
+                        // First minute vs last minute (1 s samples); short
+                        // test runs fall back to thirds of the samples.
+                        val window = minOf(60, (throughputSamples.size / 3).coerceAtLeast(1))
+                        val earlyAvg = throughputSamples.take(window).average().toFloat()
+                        val lateAvg = throughputSamples.takeLast(window).average().toFloat()
+                        computeThrottlePct(earlyAvg, lateAvg)
                     }
                     else -> 0f
                 }
@@ -570,22 +645,36 @@ fun TestLiveScope.StressTest(
                     progress = 1f
                     remainingSeconds = 0
                     val avgClock = clockSeries.takeIf { it.isNotEmpty() }?.average()?.toInt() ?: 0
-                    triggerHaptic(true)
-                    suggestPass(
-                        note = String.format(
-                            Locale.US,
-                            "%ds completed · Throttling %.0f%% · Peak %.1f °C",
-                            durationSeconds,
-                            computedThrottlePct,
-                            peakTempC
-                        ),
-                        measuredValues = mapOf(
-                            "durationSec" to "${durationSeconds}s",
-                            "throttlingPct" to String.format(Locale.US, "%.0f%%", computedThrottlePct),
-                            "peakTempC" to String.format(Locale.US, "%.1f °C", peakTempC),
-                            "avgClockMhz" to "${avgClock} MHz"
+                    val avgFreqPct = freqPctSamples.takeIf { it.isNotEmpty() }?.average()?.toFloat()
+                    val measured = buildMap {
+                        put("durationSec", "${durationSeconds}s")
+                        put("throttlingPct", String.format(Locale.US, "%.0f%%", computedThrottlePct))
+                        put("peakTempC", String.format(Locale.US, "%.1f °C", peakTempC))
+                        put("avgClockMhz", "${avgClock} MHz")
+                        lastHeadroom?.let { put("headroomEnd", String.format(Locale.US, "%.2f", it)) }
+                        avgFreqPct?.let { put("avgFreqLoadPct", String.format(Locale.US, "%.0f%%", it)) }
+                    }
+                    // W3.5 verdict: Pass if no SEVERE and throttle < 40%.
+                    if (computedThrottlePct < 40f) {
+                        triggerHaptic(true)
+                        suggestPass(
+                            note = String.format(
+                                Locale.US,
+                                "%ds completed · Throttling %.0f%% · Peak %.1f °C",
+                                durationSeconds,
+                                computedThrottlePct,
+                                peakTempC
+                            ),
+                            measuredValues = measured
                         )
-                    )
+                    } else {
+                        triggerHaptic(false)
+                        completeTest(
+                            TestStatus.FAIL,
+                            "Throttling ${String.format(Locale.US, "%.0f", computedThrottlePct)}% exceeds the 40% limit",
+                            measured
+                        )
+                    }
                 }
             }
         }
@@ -795,7 +884,9 @@ fun TestLiveScope.StressTest(
                 }
                 Spacer(Modifier.height(spacing.sm))
                 Text(
-                    text = if (safety.isLowBatteryWarning) {
+                    text = if (stressGuardDecision is PerformanceGuardDecision.Refuse) {
+                        "${stressGuardDecision.note}. This test drives all CPU cores continuously — connect a charger and let the phone cool down first."
+                    } else if (safety.isLowBatteryWarning) {
                         "Battery is ${safety.batteryPct}% and not charging. This test drives all CPU cores continuously and auto-stops on Severe heat or low memory."
                     } else {
                         "This test loads all CPU cores continuously to measure thermal throttling and auto-stops at Severe thermal status or low memory."
@@ -819,7 +910,16 @@ fun TestLiveScope.StressTest(
                         text = "Start stress test",
                         testTag = "stress_test_confirm_btn",
                         variant = InkButtonVariant.INK,
-                        onClick = beginStressRun,
+                        enabled = stressGuardDecision is PerformanceGuardDecision.Allow,
+                        onClick = {
+                            if (stressGuardDecision is PerformanceGuardDecision.Refuse) {
+                                statusNotice = stressGuardDecision.note
+                                completeTest(TestStatus.SKIPPED, stressGuardDecision.note)
+                                showConfirmDialog = false
+                            } else {
+                                beginStressRun()
+                            }
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 }

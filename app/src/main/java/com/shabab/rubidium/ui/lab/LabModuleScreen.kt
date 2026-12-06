@@ -1,9 +1,20 @@
 package com.shabab.rubidium.ui.lab
 
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.hardware.camera2.CameraAccessException
+import android.hardware.camera2.CameraManager
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -12,6 +23,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shabab.rubidium.data.model.CpuCoreTelemetry
 import com.shabab.rubidium.data.model.DisplayTestPattern
@@ -27,6 +39,7 @@ import com.shabab.rubidium.ui.design.lab.InfoSheet
 import com.shabab.rubidium.ui.design.lab.ModuleScaffold
 import com.shabab.rubidium.ui.design.lab.copyLabTextToClipboard
 import com.shabab.rubidium.ui.design.modifiers.rememberInstrumentHaptic
+import kotlin.math.roundToInt
 import com.shabab.rubidium.ui.lab.modules.AllSensorsDialog
 import com.shabab.rubidium.ui.lab.modules.BluetoothScanPermissionSheet
 import com.shabab.rubidium.ui.lab.modules.CameraPlateHero
@@ -127,6 +140,107 @@ fun LabModuleScreen(
     val context = LocalContext.current
     val triggerHaptic = rememberInstrumentHaptic()
 
+    // W6.1 — module-level permission grant for the Wi-Fi module: the real
+    // system dialog (FINE_LOCATION primary, NEARBY_WIFI_DEVICES fallback).
+    // The in-module banner has its own launcher; this one covers the
+    // ModuleScaffold's top-level availability banner (e.g. when the dev
+    // "Simulate availability" setting forces NeedsPermission).
+    val wifiPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val granted = results.values.any { it }
+        if (granted) {
+            viewModel.grantWifiPermission()
+            onShowSnackbar("Wi-Fi permission granted")
+        } else {
+            onShowSnackbar("Permission denied — link speed and capabilities still work")
+        }
+    }
+
+    // W6.2 — module-level permission grant for the Bluetooth module: the
+    // real system dialog (BLUETOOTH_SCAN + BLUETOOTH_CONNECT). Same
+    // shape as the Wi-Fi launcher above; the in-module banner has its
+    // own launcher, this one covers the ModuleScaffold's top-level
+    // availability banner and the scan permission sheet. When the sheet
+    // asked for a scan after the grant, the scan starts here, in the
+    // dialog's result callback — not before the user answers.
+    var btScanAfterGrant by remember { mutableStateOf(false) }
+    val btPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val granted = results.values.any { it }
+        if (granted) {
+            viewModel.grantBluetoothPermission()
+            if (btScanAfterGrant) {
+                btScanAfterGrant = false
+                viewModel.triggerBluetoothScan()
+                onShowSnackbar("Bluetooth permission granted · Scanning nearby devices")
+            } else {
+                onShowSnackbar("Bluetooth permission granted")
+            }
+        } else {
+            btScanAfterGrant = false
+            onShowSnackbar("Permission denied — adapter info and LE features still work")
+        }
+    }
+
+    // W6.3 — module-level permission grant for the Network & SIM module:
+    // the real system dialog (READ_PHONE_STATE for SIM/signal, plus
+    // ACCESS_FINE_LOCATION for the cell tower list). Same shape as the
+    // Wi-Fi/Bluetooth launchers; this one covers the ModuleScaffold's
+    // top-level availability banner. There is no repo method to call —
+    // the next telemetry tick re-reads the live permission state.
+    val phonePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val granted = results.values.any { it }
+        if (granted) {
+            onShowSnackbar("Phone permission granted")
+        } else {
+            onShowSnackbar("Permission denied — SIM state and phone count still show")
+        }
+    }
+
+    // W6.4 — real GNSS permission grant: the system dialog
+    // (ACCESS_FINE_LOCATION), launched from the explainer sheet, the
+    // in-module banner and the scaffold banner. On grant the repo call
+    // is a no-op in real mode (the next tick re-reads the live
+    // permission); in fake mode it flips the fake's flag.
+    val gnssPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.grantGnssPermission()
+            onShowSnackbar("Location permission granted")
+        } else {
+            onShowSnackbar("Permission denied — GNSS capability flags still work")
+        }
+    }
+
+    // W6.4 — keep the screen on only while the Location module is
+    // visible and live tracking is active; the flag clears on leaving
+    // the module or toggling Stop.
+    val localView = LocalView.current
+    DisposableEffect(localView, viewModel.moduleId, gnssLiveActive) {
+        val keepOn = viewModel.moduleId == "gnss" && gnssLiveActive
+        if (keepOn) {
+            localView.keepScreenOn = true
+            runCatching {
+                (localView.context as? Activity)?.window?.addFlags(
+                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                )
+            }
+        }
+        onDispose {
+            localView.keepScreenOn = false
+            runCatching {
+                (localView.context as? Activity)?.window?.clearFlags(
+                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                )
+            }
+        }
+    }
+
     var selectedCoreId by remember { mutableStateOf<Int?>(null) }
     var gpuExtQuery by rememberSaveable { mutableStateOf("") }
     var localInfoSheet by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -137,9 +251,62 @@ fun LabModuleScreen(
     var thermalSortMode by rememberSaveable { mutableStateOf(com.shabab.rubidium.ui.lab.modules.ThermalSortMode.NAME) }
     var thermalRawZoneNames by rememberSaveable { mutableStateOf(false) }
     var showRefreshRateTest by rememberSaveable { mutableStateOf(false) }
-    var selectedCameraLensId by rememberSaveable { mutableStateOf("back_main") }
-    var flashlightOn by rememberSaveable { mutableStateOf(false) }
+    var selectedCameraLensId by rememberSaveable { mutableStateOf("") }
+    var flashlightOn by remember { mutableStateOf(false) }
     var showCameraPermissionSheet by rememberSaveable { mutableStateOf(false) }
+
+    // W5.1 — real torch via CameraManager. The switch in the Camera
+    // module is no longer simulated: toggling calls setTorchMode on the
+    // selected lens's camera id; a TorchCallback keeps the switch in
+    // sync if another app takes the torch, and leaving the module
+    // turns the LED off. "Camera in use" is reported, never swallowed.
+    val cameraManager = remember(context) {
+        context.applicationContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+    }
+    var currentTorchId by remember { mutableStateOf<String?>(null) }
+    fun applyTorch(id: String?, enabled: Boolean): Boolean {
+        if (id == null) return false
+        val cm = cameraManager ?: return false
+        return try {
+            cm.setTorchMode(id, enabled)
+            currentTorchId = if (enabled) id else null
+            true
+        } catch (e: CameraAccessException) {
+            false
+        } catch (e: IllegalArgumentException) {
+            // Unknown camera id — never crash on a stale id.
+            false
+        }
+    }
+    DisposableEffect(viewModel.moduleId, cameraManager) {
+        val cm = cameraManager
+        var callback: CameraManager.TorchCallback? = null
+        if (viewModel.moduleId == "camera" && cm != null) {
+            callback = object : CameraManager.TorchCallback() {
+                override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+                    if (currentTorchId == cameraId && enabled != flashlightOn) {
+                        flashlightOn = enabled
+                    }
+                }
+
+                override fun onTorchModeUnavailable(cameraId: String) {
+                    if (currentTorchId == cameraId && flashlightOn) {
+                        flashlightOn = false
+                    }
+                }
+            }
+            runCatching { cm.registerTorchCallback(callback, null) }
+        }
+        onDispose {
+            callback?.let { runCatching { cm?.unregisterTorchCallback(it) } }
+            val id = currentTorchId
+            if (id != null) {
+                runCatching { cm?.setTorchMode(id, false) }
+                currentTorchId = null
+            }
+            flashlightOn = false
+        }
+    }
 
     var selectedHeroSubTab by rememberSaveable(viewModel.moduleId) {
         mutableStateOf(
@@ -176,6 +343,20 @@ fun LabModuleScreen(
     var activeTouchPointers by remember { mutableStateOf<List<TouchPointerSnapshot>>(emptyList()) }
     var maxPointersReached by rememberSaveable { mutableIntStateOf(0) }
     var gestureLog by remember { mutableStateOf<List<TouchGestureEvent>>(emptyList()) }
+    // W4.4 — running input-to-app delay average, sampled per touch event
+    // in the tracker surface (uptimeMillis − event uptime). Reset with
+    // the touch lab; never a touch-to-photon claim.
+    var latencySumMs by remember { mutableFloatStateOf(0f) }
+    var latencySamples by remember { mutableIntStateOf(0) }
+    val measuredLatencyLabel: String? = if (latencySamples > 0) {
+        "${(latencySumMs / latencySamples).roundToInt()} ms avg · n=$latencySamples"
+    } else {
+        null
+    }
+    val onLatencySample: (Float) -> Unit = { sample ->
+        latencySumMs += sample
+        latencySamples += 1
+    }
     var gestureNonce by remember { mutableLongStateOf(1L) }
     var showFullscreenTouchLab by rememberSaveable { mutableStateOf(false) }
     var capturedKeyEvents by remember { mutableStateOf<List<KeyEventRecord>>(emptyList()) }
@@ -411,14 +592,34 @@ fun LabModuleScreen(
                             selectedCameraLensId = lensId
                             val picked = cam.lenses.firstOrNull { it.id == lensId }
                             if (picked != null && !picked.hasTorchHardware && flashlightOn) {
+                                currentTorchId?.let { applyTorch(it, false) }
                                 flashlightOn = false
                             }
                         },
                         onToggleFlashlight = { enabled ->
-                            flashlightOn = enabled
-                            onShowSnackbar(
-                                if (enabled) "Flashlight test ON (Simulated)" else "Flashlight test OFF"
-                            )
+                            val lens = cam.lenses.firstOrNull { it.id == selectedCameraLensId }
+                                ?: cam.lenses.firstOrNull { it.hasTorchHardware }
+                            val torchId = lens?.camera2Id
+                            // Meticulous fix: "Camera in use" was shown
+                            // even when the real reason was "no flash LED";
+                            // and OFF was claimed even when turning off
+                            // failed. Each outcome now says what happened.
+                            if (enabled && torchId == null) {
+                                onShowSnackbar("No flash LED on this device")
+                            } else if (enabled && torchId != null && applyTorch(torchId, true)) {
+                                flashlightOn = true
+                                onShowSnackbar("Flashlight test ON")
+                            } else if (!enabled) {
+                                val id = currentTorchId
+                                if (id == null || applyTorch(id, false)) {
+                                    flashlightOn = false
+                                    onShowSnackbar("Flashlight test OFF")
+                                } else {
+                                    onShowSnackbar("Could not turn off — camera in use")
+                                }
+                            } else {
+                                onShowSnackbar("Camera in use")
+                            }
                         },
                         onOpenPreviewPermissionSheet = { showCameraPermissionSheet = true },
                         onCopyCameraSpecs = { lens ->
@@ -532,6 +733,8 @@ fun LabModuleScreen(
                     activeTouchPointers = emptyList()
                     maxPointersReached = 0
                     gestureLog = emptyList()
+                    latencySumMs = 0f
+                    latencySamples = 0
                     onShowSnackbar("Touch lab reset")
                 },
                 onRecordKeyEvent = { name, code, action ->
@@ -552,11 +755,16 @@ fun LabModuleScreen(
                 onToggleImeiReveal = { imeiRevealed = !imeiRevealed },
                 onRequestBtScanSheet = { showBtScanPermissionSheet = true },
                 onOpenGnssPermissionSheet = { showGnssPermissionSheet = true },
+                onGrantGnssPermission = {
+                    gnssPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                },
                 onSelectInputDevice = { dev -> selectedInputDevice = dev },
                 onRunSensorTest = launchSingleSensorTest,
                 onTestAllSensors = launchTestAllSensors,
                 onOpenSensorInfoSheet = { sen -> selectedSensorInfo = sen },
                 onOpenAllSensors = { showAllSensorsDialog = true },
+                measuredLatencyLabel = measuredLatencyLabel,
+                onLatencySample = onLatencySample,
                 onOpenInfo = { t, b -> localInfoSheet = t to b },
                 onShowToast = onShowSnackbar
             )
@@ -589,9 +797,37 @@ fun LabModuleScreen(
         onRetry = viewModel::retry,
         onGrantPermission = { mod ->
             when (mod.id) {
-                "wifi" -> { viewModel.grantWifiPermission(); onShowSnackbar("Wi-Fi nearby permission granted (UI only)") }
-                "bluetooth" -> { viewModel.grantBluetoothPermission(); onShowSnackbar("Bluetooth scan permission granted (UI only)") }
-                "gnss" -> { viewModel.grantGnssPermission(); onShowSnackbar("Location permission granted (UI only)") }
+                "wifi" -> {
+                    wifiPermissionLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.NEARBY_WIFI_DEVICES
+                        )
+                    )
+                }
+                "bluetooth" -> {
+                    btPermissionLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.BLUETOOTH_SCAN,
+                            Manifest.permission.BLUETOOTH_CONNECT
+                        )
+                    )
+                }
+                "cellular", "nfc_uwb" -> {
+                    // W6.3 — the Network & SIM (and NFC & UWB, same
+                    // telemetry) banner: phone state for SIM/signal, fine
+                    // location for the cell tower list.
+                    phonePermissionLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.READ_PHONE_STATE,
+                            Manifest.permission.ACCESS_FINE_LOCATION
+                        )
+                    )
+                }
+                "gnss" -> {
+                    // W6.4 — real system dialog (was a "(UI only)" toast).
+                    gnssPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                }
                 "sensors" -> { viewModel.grantActivityRecognitionPermission(); onShowSnackbar("Activity recognition permission granted (UI only)") }
                 else -> onShowSnackbar("Permission request preview (UI only)")
             }
@@ -675,9 +911,15 @@ fun LabModuleScreen(
         BluetoothScanPermissionSheet(
             onGrantAndScan = {
                 showBtScanPermissionSheet = false
-                viewModel.grantBluetoothPermission()
-                viewModel.triggerBluetoothScan()
-                onShowSnackbar("Bluetooth permission granted · Scanning nearby devices")
+                // W6.2 — the real dialog first; the scan starts in the
+                // launcher's result callback only if the user grants.
+                btScanAfterGrant = true
+                btPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.BLUETOOTH_SCAN,
+                        Manifest.permission.BLUETOOTH_CONNECT
+                    )
+                )
             },
             onDismiss = { showBtScanPermissionSheet = false }
         )
@@ -688,8 +930,8 @@ fun LabModuleScreen(
             hasPermission = gnssTelemetry?.hasLocationPermission == true,
             onGrantPermission = {
                 showGnssPermissionSheet = false
-                viewModel.grantGnssPermission()
-                onShowSnackbar("Location permission granted (UI only)")
+                // W6.4 — real system dialog (was a "(UI only)" toast).
+                gnssPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
             },
             onDismiss = { showGnssPermissionSheet = false }
         )
@@ -778,9 +1020,12 @@ fun LabModuleScreen(
                 activeTouchPointers = emptyList()
                 maxPointersReached = 0
                 gestureLog = emptyList()
+                latencySumMs = 0f
+                latencySamples = 0
                 onShowSnackbar("Touch lab reset")
             },
-            onDismiss = { showFullscreenTouchLab = false }
+            onDismiss = { showFullscreenTouchLab = false },
+            onLatencySample = onLatencySample
         )
     }
 

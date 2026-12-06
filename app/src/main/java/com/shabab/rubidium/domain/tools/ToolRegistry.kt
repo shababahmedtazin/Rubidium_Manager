@@ -12,16 +12,19 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DeveloperBoard
+import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.ElectricalServices
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.NetworkPing
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Screenshot
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material.icons.rounded.SettingsInputAntenna
 import androidx.compose.material.icons.rounded.SimCard
@@ -40,6 +43,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.shabab.rubidium.data.HomeUsageStore
+import com.shabab.rubidium.data.model.HardwareTestCatalog
+import com.shabab.rubidium.data.model.TestGroup
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.shapes.RubidiumShape
 
@@ -158,11 +163,11 @@ object ToolRegistry {
             shape = RubidiumShape.GEM,
             hue = ToolHue.FLAME,
             description = "Check LCD colors, burn-in, multi-touch and drawing",
-            route = "coming_soon/test_screen_touch",
+            route = "tests_group_screen",
             keywords = listOf("screen", "touch", "display", "pixels", "burn-in", "multitouch"),
             visualKind = ToolVisualKind.SEG_BAR,
             icon = Icons.Rounded.TouchApp,
-            statusProvider = { "Coming soon" }
+            statusProvider = { "${HardwareTestCatalog.definitions.count { it.group == TestGroup.SCREEN }} checks" }
         ),
         ToolEntry(
             id = "test_sound_haptics",
@@ -171,11 +176,11 @@ object ToolRegistry {
             shape = RubidiumShape.SOFT_BURST,
             hue = ToolHue.FLAME,
             description = "Verify speaker, earpiece, microphone and vibration",
-            route = "coming_soon/test_sound_haptics",
+            route = "tests_group_sound",
             keywords = listOf("sound", "haptics", "speaker", "mic", "earpiece", "vibration"),
             visualKind = ToolVisualKind.WAVE_CHART,
             icon = Icons.Rounded.Vibration,
-            statusProvider = { "Coming soon" }
+            statusProvider = { "${HardwareTestCatalog.definitions.count { it.group == TestGroup.SOUND_AND_FEEL }} checks" }
         ),
         ToolEntry(
             id = "test_cameras",
@@ -184,11 +189,11 @@ object ToolRegistry {
             shape = RubidiumShape.FLOWER,
             hue = ToolHue.FLAME,
             description = "Inspect front, wide, ultrawide lenses and flash",
-            route = "coming_soon/test_cameras",
+            route = "tests_camera",
             keywords = listOf("camera", "cameras", "lens", "flash", "autofocus", "preview"),
             visualKind = ToolVisualKind.SYSTEM_DIAL,
             icon = Icons.Rounded.PhotoCamera,
-            statusProvider = { "Coming soon" }
+            statusProvider = { "${HardwareTestCatalog.CAMERA_TEST_IDS.size} checks" }
         ),
         ToolEntry(
             id = "sensors",
@@ -224,11 +229,11 @@ object ToolRegistry {
             shape = RubidiumShape.PILL,
             hue = ToolHue.COBALT,
             description = "Verify Wi-Fi, Bluetooth, GPS, NFC and cellular radios",
-            route = "coming_soon/test_connections",
+            route = "tests_group_connections",
             keywords = listOf("connections", "wifi", "bluetooth", "gps", "nfc", "sim", "radio"),
             visualKind = ToolVisualKind.PING_DOTS,
             icon = Icons.Rounded.SettingsInputAntenna,
-            statusProvider = { "Coming soon" }
+            statusProvider = { "${HardwareTestCatalog.definitions.count { it.group == TestGroup.CONNECTIONS }} checks" }
         ),
         ToolEntry(
             id = "test_controls",
@@ -237,11 +242,11 @@ object ToolRegistry {
             shape = RubidiumShape.PILL,
             hue = ToolHue.FLAME,
             description = "Test volume keys, power button, biometrics and ports",
-            route = "coming_soon/test_controls",
+            route = "tests_group_controls",
             keywords = listOf("controls", "buttons", "volume", "power", "fingerprint", "biometrics"),
             visualKind = ToolVisualKind.SHAPE_ROW,
             icon = Icons.Rounded.Tune,
-            statusProvider = { "Coming soon" }
+            statusProvider = { "${HardwareTestCatalog.definitions.count { it.group == TestGroup.CONTROLS }} checks" }
         ),
 
         // --- USED PHONE (6) ---
@@ -266,11 +271,11 @@ object ToolRegistry {
             shape = RubidiumShape.PENTAGON,
             hue = ToolHue.BUTTER,
             description = "Verify saved IMEI, SIM tray match and carrier lock status",
-            route = "coming_soon/check_imei",
+            route = "used_check_imei",
             keywords = listOf("imei", "lock", "carrier", "sim", "blacklist", "financing"),
             visualKind = ToolVisualKind.CATALOG_MATCH,
             icon = Icons.Rounded.SimCard,
-            statusProvider = { "Coming soon" }
+            statusProvider = { "IMEI & locks check" }
         ),
         ToolEntry(
             id = "battery_health_verdict",
@@ -279,11 +284,11 @@ object ToolRegistry {
             shape = RubidiumShape.GEM,
             hue = ToolHue.BUTTER,
             description = "Estimated capacity health, cycle count and discount advice",
-            route = "coming_soon/battery_health_verdict",
+            route = "used_check_battery",
             keywords = listOf("battery", "health", "verdict", "cycles", "capacity", "used"),
             visualKind = ToolVisualKind.BATTERY_CELL,
             icon = Icons.Rounded.BatteryChargingFull,
-            statusProvider = { "Coming soon" }
+            statusProvider = { "Capacity & cycles" }
         ),
         ToolEntry(
             id = "spec_check",
@@ -318,11 +323,11 @@ object ToolRegistry {
             shape = RubidiumShape.SOFT_BURST,
             hue = ToolHue.BUTTER,
             description = "Shareable buyer inspection scorecard with deal-breakers",
-            route = "coming_soon/buyers_report",
+            route = "used_check_verdict",
             keywords = listOf("buyer", "report", "scorecard", "dealbreakers", "negotiation"),
             visualKind = ToolVisualKind.REPORT_CARD,
             icon = Icons.Rounded.Assignment,
-            statusProvider = { "Coming soon" }
+            statusProvider = { "Scorecard & export" }
         ),
 
         // --- INSPECT (1) ---
@@ -638,6 +643,74 @@ object ToolRegistry {
             icon = Icons.Rounded.VerifiedUser,
             isNew = true,
             statusProvider = { "Installers & cert SHA-256" }
+        ),
+        ToolEntry(
+            id = "system_props",
+            name = "System properties",
+            group = ToolGroup.UTILITY,
+            shape = RubidiumShape.GEM,
+            hue = ToolHue.COBALT,
+            description = "Live getprop dump — search, copy, snapshot & compare",
+            route = "system_props",
+            keywords = listOf(
+                "system", "properties", "getprop", "props", "build.prop",
+                "snapshot", "compare", "diff", "developer"
+            ),
+            visualKind = ToolVisualKind.STEP_LIST,
+            icon = Icons.Rounded.DeveloperBoard,
+            isNew = true,
+            statusProvider = { "getprop, snapshots & diff" }
+        ),
+        ToolEntry(
+            id = "hidden_codes",
+            name = "Hidden codes",
+            group = ToolGroup.UTILITY,
+            shape = RubidiumShape.COOKIE_9,
+            hue = ToolHue.BUTTER,
+            description = "Safe dialer codes & system test screens for this phone",
+            route = "hidden_codes",
+            keywords = listOf(
+                "hidden", "codes", "dialer", "secret", "imei", "testing",
+                "engineering", "mmi", "ussd"
+            ),
+            visualKind = ToolVisualKind.STEP_LIST,
+            icon = Icons.Rounded.Dialpad,
+            isNew = true,
+            statusProvider = { "Dialer codes & test screens" }
+        ),
+        ToolEntry(
+            id = "certs_network",
+            name = "Certificates & network",
+            group = ToolGroup.UTILITY,
+            shape = RubidiumShape.GEM,
+            hue = ToolHue.COBALT,
+            description = "User CAs, private DNS, VPN & proxy — with a verdict",
+            route = "certs_network",
+            keywords = listOf(
+                "certificates", "ca", "user ca", "private dns", "dns",
+                "vpn", "proxy", "https", "security", "network"
+            ),
+            visualKind = ToolVisualKind.STEP_LIST,
+            icon = Icons.Rounded.Security,
+            isNew = true,
+            statusProvider = { "CAs, DNS, VPN & proxy" }
+        ),
+        ToolEntry(
+            id = "apk_inspector",
+            name = "APK inspector",
+            group = ToolGroup.UTILITY,
+            shape = RubidiumShape.COOKIE_9,
+            hue = ToolHue.BUTTER,
+            description = "Inspect any APK file — package, permissions, signatures — and install it",
+            route = "apk_inspector",
+            keywords = listOf(
+                "apk", "inspector", "install", "package", "permissions",
+                "signatures", "certificate", "version", "split"
+            ),
+            visualKind = ToolVisualKind.STEP_LIST,
+            icon = Icons.Rounded.InstallMobile,
+            isNew = true,
+            statusProvider = { "Read, compare & install APKs" }
         ),
 
         // --- FILES (4) ---

@@ -74,20 +74,25 @@ import com.shabab.rubidium.nav.ConditionReportRoute
 import com.shabab.rubidium.nav.CpuMonitorRoute
 import com.shabab.rubidium.nav.CpuTimeInStateRoute
 import com.shabab.rubidium.nav.DataUsageRoute
+import com.shabab.rubidium.nav.DebloaterRoute
 import com.shabab.rubidium.nav.DesignLabRoute
 import com.shabab.rubidium.nav.DeviceInfoRoute
 import com.shabab.rubidium.nav.DisplayRoute
 import com.shabab.rubidium.nav.DisplayToolsRoute
+import com.shabab.rubidium.nav.DumpsysRoute
 import com.shabab.rubidium.nav.DuplicatesRoute
 import com.shabab.rubidium.nav.FileBrowserRoute
 import com.shabab.rubidium.nav.FilesRoute
+import com.shabab.rubidium.nav.FreezerRoute
 import com.shabab.rubidium.nav.LabModuleRoute
 import com.shabab.rubidium.nav.LabRoute
+import com.shabab.rubidium.nav.LogcatRoute
 import com.shabab.rubidium.nav.LuxMeterRoute
 import com.shabab.rubidium.nav.MagnetDetectorRoute
 import com.shabab.rubidium.nav.NowRoute
 import com.shabab.rubidium.nav.OnboardingRoute
 import com.shabab.rubidium.nav.PerfRoute
+import com.shabab.rubidium.nav.PermissionManagerRoute
 import com.shabab.rubidium.nav.PermissionRationaleRoute
 import com.shabab.rubidium.nav.PingSpeedTestRoute
 import com.shabab.rubidium.nav.ReportRoute
@@ -638,14 +643,19 @@ class ContractAuditTest {
                 composable<AltimeterRoute> {}
                 composable<WifiAnalyzerRoute> {}
                 composable<PingSpeedTestRoute> {}
+                composable<FreezerRoute> {}
+                composable<DebloaterRoute> {}
+                composable<PermissionManagerRoute> {}
+                composable<LogcatRoute> {}
+                composable<DumpsysRoute> {}
             }
         }
         composeRule.waitForIdle()
 
         val destinations = mutableListOf<NavDestination>()
         navController.graph.forEach { destinations.add(it) }
-        assertEquals(44, destinations.size)
-        assertEquals(44, destinations.map { it.id }.toSet().size)
+        assertEquals(49, destinations.size)
+        assertEquals(49, destinations.map { it.id }.toSet().size)
         destinations.forEach { dest ->
             assertTrue(
                 "Route ${dest.route} generated positive resource-like id=0x${dest.id.toString(16)}",

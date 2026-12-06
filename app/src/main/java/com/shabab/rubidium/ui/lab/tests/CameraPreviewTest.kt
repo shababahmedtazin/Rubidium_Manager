@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,10 +18,12 @@ import androidx.camera.core.Camera
 import androidx.camera.core.CameraFilter
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCase
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
@@ -89,6 +92,7 @@ import com.shabab.rubidium.ui.design.lab.AvailabilityBanner
 import com.shabab.rubidium.ui.design.lab.LabPill
 import com.shabab.rubidium.ui.design.modifiers.rememberInstrumentHaptic
 import kotlinx.coroutines.delay
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 private data class CameraUnitDescriptor(
@@ -103,8 +107,11 @@ private data class CameraUnitDescriptor(
 private fun enumerateDeviceCameras(context: Context): List<CameraUnitDescriptor> {
     val cm = context.applicationContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
         ?: return emptyList()
-    return runCatching {
-        cm.cameraIdList.map { id ->
+    // Meticulous fix: one camera whose characteristics throw (e.g. a
+    // blocked id) must not hide every other camera — skip it per id.
+    val ids = runCatching { cm.cameraIdList.toList() }.getOrDefault(emptyList())
+    return ids.mapNotNull { id ->
+        runCatching {
             val chars = cm.getCameraCharacteristics(id)
             val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: CameraCharacteristics.LENS_FACING_BACK
             val facingLabel = when (facing) {
@@ -120,8 +127,8 @@ private fun enumerateDeviceCameras(context: Context): List<CameraUnitDescriptor>
                 lensFacing = facing,
                 hasFlash = hasFlash
             )
-        }
-    }.getOrDefault(emptyList())
+        }.getOrNull()
+    }
 }
 
 @OptIn(ExperimentalCamera2Interop::class)
@@ -180,11 +187,38 @@ fun TestLiveScope.CameraPreviewTest() {
     var torchEnabled by remember { mutableStateOf(false) }
     var previewError by remember { mutableStateOf<String?>(null) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var previewPixelSize by remember { mutableStateOf(IntSize.Zero) }
     var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
     var capturedBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var capturedResolution by remember { mutableStateOf<String?>(null) }
+
+    // W5.2 — white-wall spot test state. The analyser runs on a
+    // background executor; frames are sampled at most every 500 ms.
+    var spotTestActive by remember { mutableStateOf(false) }
+    var spotResult by remember { mutableStateOf<SpotFrameResult?>(null) }
+    var spotAnalyzedFrames by remember { mutableStateOf(0) }
+    var spotVerdict by remember { mutableStateOf<String?>(null) }
+    val spotAnalyzer = remember { SpotAnalyzer() }
+    val spotExecutor = remember { Executors.newSingleThreadExecutor() }
+    var lastSpotAnalysisMs by remember { mutableStateOf(0L) }
+
+    // Meticulous fix: spot-test state belongs to one lens. Switching
+    // lenses mid-test must reset the analysis, or Finish would mark
+    // one lens with another lens's spots.
+    LaunchedEffect(selectedCameraId) {
+        spotTestActive = false
+        spotAnalyzer.reset()
+        spotResult = null
+        spotAnalyzedFrames = 0
+        spotVerdict = null
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { spotExecutor.shutdown() }
+    }
 
     val cameraMarks = remember { mutableStateMapOf<String, TestStatus>() }
 
@@ -239,13 +273,18 @@ fun TestLiveScope.CameraPreviewTest() {
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             torchEnabled = false
+            spotTestActive = false
             runCatching { boundCamera?.cameraControl?.enableTorch(false) }
+            runCatching { boundProvider?.unbindAll() }
+            boundCamera = null
+            boundProvider = null
+            imageCapture = null
             capturedBitmap = null
         }
     }
 
     // Bind CameraX whenever camera permission, selectedCamera, or previewViewRef updates
-    DisposableEffect(hasCameraPermission, selectedCameraId, previewViewRef, lifecycleOwner) {
+    DisposableEffect(hasCameraPermission, selectedCameraId, previewViewRef, lifecycleOwner, spotTestActive) {
         val pv = previewViewRef
         val camDesc = selectedCamera
         if (hasCameraPermission && pv != null && camDesc != null) {
@@ -256,19 +295,73 @@ fun TestLiveScope.CameraPreviewTest() {
                     {
                         runCatching {
                             val provider = providerFuture.get()
+                            boundProvider = provider
                             provider.unbindAll()
+                            // W5.2 — a physical id CameraX cannot open must
+                            // show Limited, not silently preview another lens.
+                            val canOpenSelected = provider.availableCameraInfos.any { info ->
+                                runCatching { Camera2CameraInfo.from(info).cameraId == camDesc.cameraId }.getOrDefault(false)
+                            }
+                            if (!canOpenSelected) {
+                                previewError = "Android doesn't let apps open this lens directly"
+                                boundCamera = null
+                                imageCapture = null
+                                return@runCatching
+                            }
                             val previewUseCase = Preview.Builder().build().also { p ->
                                 p.surfaceProvider = pv.surfaceProvider
                             }
                             val captureUseCase = ImageCapture.Builder()
                                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                                 .build()
+                            val useCases = mutableListOf<UseCase>(previewUseCase, captureUseCase)
+                            if (spotTestActive) {
+                                val analysisUseCase = ImageAnalysis.Builder()
+                                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+                                    .build()
+                                analysisUseCase.setAnalyzer(spotExecutor) { image ->
+                                    try {
+                                        val now = SystemClock.elapsedRealtime()
+                                        if (now - lastSpotAnalysisMs >= 500L) {
+                                            lastSpotAnalysisMs = now
+                                            val plane = image.planes[0]
+                                            val buffer = plane.buffer
+                                            buffer.rewind()
+                                            val bytes = ByteArray(buffer.remaining())
+                                            buffer.get(bytes)
+                                            val result = spotAnalyzer.analyze(
+                                                bytes, image.width, image.height, plane.rowStride
+                                            )
+                                            spotResult = result
+                                            spotAnalyzedFrames += 1
+                                        }
+                                    } catch (_: Exception) {
+                                        // A bad frame must never kill the preview.
+                                    } finally {
+                                        image.close()
+                                    }
+                                }
+                                useCases += analysisUseCase
+                            }
                             val camera = provider.bindToLifecycle(
                                 lifecycleOwner,
                                 selectorForCamera(camDesc),
-                                previewUseCase,
-                                captureUseCase
+                                *useCases.toTypedArray()
                             )
+                            // Belt and braces: verify the bound camera is
+                            // the selected one (the selector falls back to
+                            // any camera when the exact id is unavailable).
+                            val boundId = runCatching {
+                                Camera2CameraInfo.from(camera.cameraInfo).cameraId
+                            }.getOrNull()
+                            if (boundId != null && boundId != camDesc.cameraId) {
+                                provider.unbindAll()
+                                previewError = "Android doesn't let apps open this lens directly"
+                                boundCamera = null
+                                imageCapture = null
+                                return@runCatching
+                            }
                             boundCamera = camera
                             imageCapture = captureUseCase
                             previewError = null
@@ -290,7 +383,13 @@ fun TestLiveScope.CameraPreviewTest() {
         onDispose {
             runCatching { boundCamera?.cameraControl?.enableTorch(false) }
             torchEnabled = false
+            // Meticulous fix: this test runs in a Dialog, so
+            // LocalLifecycleOwner is the ACTIVITY lifecycle — leaving the
+            // test would otherwise leave the camera bound (battery drain,
+            // camera-in-use for other apps) until the activity dies.
+            runCatching { boundProvider?.unbindAll() }
             boundCamera = null
+            boundProvider = null
             imageCapture = null
         }
     }
@@ -433,6 +532,7 @@ fun TestLiveScope.CameraPreviewTest() {
                                     triggerHaptic(false)
                                     torchEnabled = false
                                     capturedBitmap = null
+                                    capturedResolution = null
                                     selectedCameraId = cam.cameraId
                                 }
                             )
@@ -457,6 +557,15 @@ fun TestLiveScope.CameraPreviewTest() {
                             LabPill(text = "In memory only", hue = colors.well)
                         }
                         Spacer(Modifier.height(spacing.sm))
+                        capturedResolution?.let { resolution ->
+                            Text(
+                                text = "Captured $resolution · in memory only, no file saved",
+                                style = typography.label,
+                                color = colors.muted,
+                                modifier = Modifier.testTag("camera_captured_resolution")
+                            )
+                            Spacer(Modifier.height(spacing.sm))
+                        }
                         Image(
                             bitmap = capturedBitmap!!,
                             contentDescription = "Captured temporary test frame",
@@ -475,6 +584,7 @@ fun TestLiveScope.CameraPreviewTest() {
                             onClick = {
                                 triggerHaptic(false)
                                 capturedBitmap = null
+                                capturedResolution = null
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -615,6 +725,7 @@ fun TestLiveScope.CameraPreviewTest() {
                                         ContextCompat.getMainExecutor(context),
                                         object : ImageCapture.OnImageCapturedCallback() {
                                             override fun onCaptureSuccess(image: ImageProxy) {
+                                                capturedResolution = "${image.width}×${image.height}"
                                                 runCatching { image.toBitmap().asImageBitmap() }
                                                     .onSuccess { bmp -> capturedBitmap = bmp }
                                                 image.close()
@@ -690,6 +801,125 @@ fun TestLiveScope.CameraPreviewTest() {
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            // W5.2 — white-wall spot test (used-phone step 5). Analyses the
+            // live viewfinder's Y plane in 16×12 blocks; a block counts as
+            // a spot when it stays >12% off the median for 3 frames.
+            item(key = "cam_spot_test") {
+                val spot = spotResult
+                Panel(testTag = "camera_spot_test_panel") {
+                    Text(
+                        text = "White wall spot test",
+                        style = typography.panelTitle,
+                        color = colors.ink
+                    )
+                    Spacer(Modifier.height(spacing.xs))
+                    Text(
+                        text = "Point the selected lens at a plain white wall in even light. Dust or haze on the lens shows up as darker areas.",
+                        style = typography.body,
+                        color = colors.muted
+                    )
+                    Spacer(Modifier.height(spacing.sm))
+                    if (spotTestActive) {
+                        Text(
+                            text = if (spot == null || spotAnalyzedFrames == 0) {
+                                "Analysing live viewfinder…"
+                            } else if (!spot.exposureOk) {
+                                "Point at a plain white wall in even light (median luma ${spot.medianLuma.toInt()})"
+                            } else {
+                                "Spots: ${spot.spotCount} · Median luma ${spot.medianLuma.toInt()} · $spotAnalyzedFrames frames"
+                            },
+                            style = typography.label,
+                            color = colors.muted,
+                            modifier = Modifier.testTag("camera_spot_live_readout")
+                        )
+                        Spacer(Modifier.height(spacing.sm))
+                    }
+                    spotVerdict?.let { verdict ->
+                        Text(
+                            text = verdict,
+                            style = typography.body,
+                            color = colors.ink,
+                            modifier = Modifier.testTag("camera_spot_verdict")
+                        )
+                        Spacer(Modifier.height(spacing.sm))
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(spacing.sm)
+                    ) {
+                        InkButton(
+                            text = if (spotTestActive) "Stop analysis" else "Start spot test",
+                            testTag = "camera_spot_toggle_btn",
+                            variant = if (spotTestActive) InkButtonVariant.INK else InkButtonVariant.SIGNAL,
+                            hue = if (spotTestActive) null else colors.hardwareHue,
+                            onClick = {
+                                triggerHaptic(false)
+                                if (spotTestActive) {
+                                    spotTestActive = false
+                                } else {
+                                    spotAnalyzer.reset()
+                                    spotResult = null
+                                    spotAnalyzedFrames = 0
+                                    spotVerdict = null
+                                    spotTestActive = true
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        InkButton(
+                            text = "Finish & mark",
+                            testTag = "camera_spot_finish_btn",
+                            variant = InkButtonVariant.QUIET,
+                            onClick = {
+                                triggerHaptic(false)
+                                val camId = selectedCamera?.cameraId ?: return@InkButton
+                                val spots = spot?.spotCount ?: 0
+                                if (spotAnalyzedFrames < 3) {
+                                    spotVerdict = "Run the analysis for a few seconds first."
+                                    return@InkButton
+                                }
+                                // Meticulous fix: with bad exposure the
+                                // analyser never counts spots, so spotCount
+                                // 0 would be a false Pass on a dark wall.
+                                if (spot?.exposureOk == false) {
+                                    spotVerdict = "Exposure not suitable — point at a plain white wall in even light, then finish again."
+                                    return@InkButton
+                                }
+                                when {
+                                    spots == 0 -> {
+                                        cameraMarks[camId] = TestStatus.PASS
+                                        spotVerdict = "Pass — no spots, lens looks clean."
+                                        suggestPass(
+                                            note = "White wall spot test: 0 spots on ID $camId",
+                                            measuredValues = mapOf(
+                                                "cameraId" to camId,
+                                                "spotCount" to "0"
+                                            )
+                                        )
+                                    }
+                                    spots <= 2 -> {
+                                        cameraMarks[camId] = TestStatus.PASS
+                                        spotVerdict = "Check the lens for dust — $spots darker area(s)."
+                                        suggestPass(
+                                            note = "White wall spot test: $spots spot(s) on ID $camId — check the lens for dust",
+                                            measuredValues = mapOf(
+                                                "cameraId" to camId,
+                                                "spotCount" to spots.toString()
+                                            )
+                                        )
+                                    }
+                                    else -> {
+                                        cameraMarks[camId] = TestStatus.FAIL
+                                        spotVerdict = "Fail — $spots darker areas, lens needs cleaning."
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }

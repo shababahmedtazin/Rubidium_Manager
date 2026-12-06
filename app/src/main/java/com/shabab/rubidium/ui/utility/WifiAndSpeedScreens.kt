@@ -1,7 +1,10 @@
 package com.shabab.rubidium.ui.utility
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.NetworkPing
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -59,7 +63,9 @@ import com.shabab.rubidium.data.model.InstrumentPreferences
 import com.shabab.rubidium.data.model.LabAvailability
 import com.shabab.rubidium.data.model.ResourceState
 import com.shabab.rubidium.data.model.SimulatedAvailability
+import com.shabab.rubidium.domain.FormatUtils
 import com.shabab.rubidium.ui.design.RubidiumTheme
+import com.shabab.rubidium.ui.design.components.Dialog
 import com.shabab.rubidium.ui.design.components.EmptyState
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
@@ -78,6 +84,7 @@ import com.shabab.rubidium.ui.design.lab.LabPill
 import com.shabab.rubidium.ui.design.modifiers.controlOutline
 import com.shabab.rubidium.ui.design.shapes.RubidiumShape
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -490,7 +497,7 @@ private fun WifiChannelGraph(
 
 class PingSpeedTestViewModel(
     private val utilityRepository: UtilityRepository,
-    preferencesRepository: PreferencesRepository? = null
+    private val preferencesRepository: PreferencesRepository? = null
 ) : ViewModel() {
 
     val hosts: StateFlow<List<PingHostEntry>> = utilityRepository
@@ -553,10 +560,27 @@ class PingSpeedTestViewModel(
     }
 
     fun startSpeedTest() {
-        viewModelScope.launch {
+        // One test at a time; the job handle is what Cancel cancels.
+        speedJob?.cancel()
+        speedJob = viewModelScope.launch {
             utilityRepository.startSpeedTest()
         }
     }
+
+    /** Cancels a running speed test (the repo honours cancellation promptly). */
+    fun cancelSpeedTest() {
+        speedJob?.cancel()
+        speedJob = null
+    }
+
+    /** Records that the one-time data disclosure was shown and accepted. */
+    fun markSpeedTestDisclosureShown() {
+        viewModelScope.launch {
+            preferencesRepository?.setSpeedTestDisclosureShown(true)
+        }
+    }
+
+    private var speedJob: Job? = null
 
     class Factory(
         private val utilityRepository: UtilityRepository,
@@ -596,6 +620,32 @@ fun PingSpeedTestScreen(
     var hostLabelDraft by rememberSaveable { mutableStateOf("") }
     var hostUrlDraft by rememberSaveable { mutableStateOf("https://example.com") }
 
+    // W6.6 — one-time data disclosure + mobile-data confirm before a test.
+    var showDisclosure by rememberSaveable { mutableStateOf(false) }
+    var showCellularConfirm by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    val isSimulated = prefs.simulatedAvailability != SimulatedAvailability.AVAILABLE
+    val providerName = if (prefs.speedTestProviderId == "cloudflare") "Cloudflare" else "M-Lab NDT7"
+
+    fun isCellularNow(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+    }
+
+    fun requestStartSpeedTest() {
+        if (!prefs.speedTestDisclosureShown) {
+            showDisclosure = true
+            return
+        }
+        if (isCellularNow()) {
+            showCellularConfirm = true
+            return
+        }
+        viewModel.startSpeedTest()
+    }
+
     val isUnsupported = speedUnsupportedOverride
         ?: (prefs.simulatedAvailability == SimulatedAvailability.UNSUPPORTED)
     val accent = colors.cleanHue
@@ -604,20 +654,25 @@ fun PingSpeedTestScreen(
         buildString {
             appendLine("Rubidium · Ping & Speed Test")
             speed.downloadMbps?.let { dl ->
-                appendLine(String.format(Locale.US, "Download: %.1f Mbps (Estimated)", dl))
+                appendLine("Download: ${FormatUtils.speedFromMbps(dl)}")
             }
             speed.uploadMbps?.let { ul ->
-                appendLine(String.format(Locale.US, "Upload: %.1f Mbps (Estimated)", ul))
+                appendLine("Upload: ${FormatUtils.speedFromMbps(ul)}")
             }
             hosts.forEach { h ->
-                appendLine("- ${h.label}: ${h.latencyMs?.let { "${it} ms" } ?: h.statusNote}")
+                val stats = if (h.avgMs != null) {
+                    "avg ${h.avgMs} ms · ${h.lossPct ?: 0}% loss"
+                } else {
+                    h.statusNote
+                }
+                appendLine("- ${h.label}: $stats")
             }
         }
     }
 
     UtilityToolScaffold(
         title = "Ping & Speed Test",
-        overline = "Utility · HTTP Ping & Speed",
+        overline = "Utility · TCP Ping & Speed",
         plateHue = accent,
         onBack = onBack,
         titleTestTag = "ping_speed_title",
@@ -654,7 +709,12 @@ fun PingSpeedTestScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         LabPill(
-                            text = if (speed.hasRun) "Estimated · Simulated" else "Simulated speed UI",
+                            text = when {
+                                isSimulated && speed.hasRun -> "Estimated · Simulated"
+                                isSimulated -> "Simulated speed UI"
+                                speed.hasRun -> providerName
+                                else -> "Speed test · $providerName"
+                            },
                             hue = colors.ink,
                             testTag = "speed_estimated_pill"
                         )
@@ -702,7 +762,7 @@ fun PingSpeedTestScreen(
                     }
                     Spacer(Modifier.height(spacing.xs))
                     Text(
-                        text = "${speed.phaseLabel} · Simulated throughput until backend phase",
+                        text = speed.phaseLabel,
                         style = typography.label,
                         color = colors.mutedOn(accent, fg)
                     )
@@ -715,15 +775,30 @@ fun PingSpeedTestScreen(
                         )
                         Spacer(Modifier.height(spacing.md))
                     }
-                    InkButton(
-                        text = if (speed.isRunning) "Running…" else "Start",
-                        testTag = "speed_start_btn",
-                        variant = InkButtonVariant.INK,
-                        icon = Icons.Rounded.PlayArrow,
-                        enabled = !speed.isRunning,
-                        onClick = viewModel::startSpeedTest,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(spacing.sm)
+                    ) {
+                        InkButton(
+                            text = if (speed.isRunning) "Running…" else "Start",
+                            testTag = "speed_start_btn",
+                            variant = InkButtonVariant.INK,
+                            icon = Icons.Rounded.PlayArrow,
+                            enabled = !speed.isRunning,
+                            onClick = { requestStartSpeedTest() },
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (speed.isRunning) {
+                            InkButton(
+                                text = "Cancel",
+                                testTag = "speed_cancel_btn",
+                                variant = InkButtonVariant.QUIET,
+                                icon = Icons.Rounded.Close,
+                                onClick = viewModel::cancelSpeedTest,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -731,7 +806,7 @@ fun PingSpeedTestScreen(
                 item(key = "speed_trace_panel") {
                     Panel(testTag = "speed_trace_panel") {
                         Text(
-                            text = "Throughput trace (Estimated)",
+                            text = "Throughput trace",
                             style = typography.panelTitle,
                             color = colors.ink
                         )
@@ -749,7 +824,7 @@ fun PingSpeedTestScreen(
             if (pingError != null) {
                 item(key = "ping_error_panel") {
                     UtilityErrorPanel(
-                        title = "HTTP ping failed",
+                        title = "TCP ping failed",
                         message = pingError ?: "Check network access and retry.",
                         accentColor = accent,
                         onRetry = {
@@ -764,10 +839,18 @@ fun PingSpeedTestScreen(
             // Ping host list header & Run button
             item(key = "ping_hosts_header") {
                 SectionHeader(
-                    title = "Configurable HTTP ping hosts",
+                    title = "TCP ping hosts",
                     actionLabel = "Add host",
                     onActionClick = { showAddHostSheet = true },
                     actionColor = colors.signalText
+                )
+            }
+
+            item(key = "ping_tcp_caption") {
+                Text(
+                    text = "TCP connect time (not ICMP) — 10 connects to :443 per host.",
+                    style = typography.label,
+                    color = colors.muted
                 )
             }
 
@@ -850,6 +933,15 @@ fun PingSpeedTestScreen(
                                         style = typography.label,
                                         color = colors.ink
                                     )
+                                    if (host.avgMs != null) {
+                                        Text(
+                                            text = "min ${host.minMs} · avg ${host.avgMs} · " +
+                                                "max ${host.maxMs} ms · jitter " +
+                                                "${host.jitterMs} ms · ${host.lossPct}% loss",
+                                            style = typography.label,
+                                            color = colors.muted
+                                        )
+                                    }
                                 }
                             }
                             Row(
@@ -889,12 +981,45 @@ fun PingSpeedTestScreen(
         }
     }
 
+    if (showDisclosure) {
+        Dialog(
+            title = "Before your first speed test",
+            message = "This sends test data to $providerName; your IP is visible to it. " +
+                "M-Lab publishes anonymised measurement data.",
+            confirmLabel = "I understand",
+            onConfirm = {
+                showDisclosure = false
+                viewModel.markSpeedTestDisclosureShown()
+                if (isCellularNow()) showCellularConfirm = true else viewModel.startSpeedTest()
+            },
+            onDismiss = { showDisclosure = false },
+            confirmTestTag = "speed_disclosure_confirm_btn",
+            dismissTestTag = "speed_disclosure_dismiss_btn"
+        )
+    }
+
+    if (showCellularConfirm) {
+        Dialog(
+            title = "You're on mobile data",
+            message = "This test can use a lot of mobile data — up to ~250 MB on a typical " +
+                "fast connection, more on very fast networks. Continue?",
+            confirmLabel = "Use mobile data",
+            onConfirm = {
+                showCellularConfirm = false
+                viewModel.startSpeedTest()
+            },
+            onDismiss = { showCellularConfirm = false },
+            confirmTestTag = "speed_cellular_confirm_btn",
+            dismissTestTag = "speed_cellular_dismiss_btn"
+        )
+    }
+
     if (showAddHostSheet) {
         val fieldShape = RoundedCornerShape(radii.inner)
         Sheet(
             onDismiss = { showAddHostSheet = false },
             title = "Add ping host",
-            subtitle = "Uses lightweight HTTP HEAD requests",
+            subtitle = "TCP connect to port 443 (not ICMP)",
             accentColor = accent
         ) {
             Text(text = "Display label", style = typography.label, color = colors.muted)

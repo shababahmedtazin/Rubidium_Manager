@@ -300,6 +300,24 @@ fun HardwareTestsScreen(
                         )
                     }
 
+                    // W4.2 — "Test all sensors" chain: runs the supported
+                    // sensor tests in order and ends on the wizard summary.
+                    if (group == TestGroup.SENSORS && suiteState.sensorQueueIds.isNotEmpty()) {
+                        item(key = "hw_test_run_all_sensors") {
+                            InkButton(
+                                text = "Test all sensors",
+                                testTag = "hw_test_run_all_sensors_btn",
+                                variant = InkButtonVariant.INK,
+                                icon = Icons.Rounded.PlayArrow,
+                                onClick = {
+                                    triggerHaptic(false)
+                                    viewModel.startSensorChain()
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
                     items(
                         items = groupItems,
                         key = { "hw_test_row_${it.def.id}" }

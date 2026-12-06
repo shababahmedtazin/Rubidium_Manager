@@ -92,12 +92,18 @@ internal fun ColumnScope.InputPlateHero(
         "Devices" -> Triple(
             if (availability is LabAvailability.Unsupported) "—" else "${telemetry.devices.size}",
             if (availability is LabAvailability.Unsupported) null else "devices",
-            "${telemetry.externalPeripheralCount} external · ${telemetry.hapticsActuator}"
+            "${telemetry.externalPeripheralCount} external · ${telemetry.devices.size} total"
         )
         else -> Triple(
-            if (availability is LabAvailability.Unsupported) "—" else "${telemetry.maxSupportedPointers}-pt",
-            if (availability is LabAvailability.Unsupported) null else "touch",
-            "Max pointers reached: $maxPointersReached · 240 Hz digitizer"
+            // W4.4 — no API exposes the hardware max; the hero shows the
+            // max reached in this session, not an invented "10-pt".
+            if (availability is LabAvailability.Unsupported) "—" else {
+                telemetry.maxSupportedPointers?.let { "$it-pt" } ?: "$maxPointersReached-pt"
+            },
+            if (availability is LabAvailability.Unsupported) null else {
+                if (telemetry.maxSupportedPointers != null) "touch" else "reached"
+            },
+            "Max pointers reached: $maxPointersReached"
         )
     }
 
@@ -133,7 +139,11 @@ internal fun LazyListScope.inputModuleItems(
     onClearKeyEvents: () -> Unit,
     onSelectDevice: (InputDeviceEntry) -> Unit = {},
     onOpenInfo: (String, String) -> Unit,
-    onShowToast: (String) -> Unit
+    onShowToast: (String) -> Unit,
+    /** W4.4 — measured input-to-app delay label from the Touch tab
+     *  (null until the first touch); overrides the repository value. */
+    measuredLatencyLabel: String? = null,
+    onLatencySample: (Float) -> Unit = {}
 ) {
     if (telemetry.availability is LabAvailability.Unsupported) return
 
@@ -159,7 +169,9 @@ internal fun LazyListScope.inputModuleItems(
             onOpenFullscreenTouchLab = onOpenFullscreenTouchLab,
             onResetTouchLab = onResetTouchLab,
             onOpenInfo = onOpenInfo,
-            onShowToast = onShowToast
+            onShowToast = onShowToast,
+            measuredLatencyLabel = measuredLatencyLabel,
+            onLatencySample = onLatencySample
         )
     }
 }
@@ -174,7 +186,9 @@ private fun LazyListScope.inputTouchTabItems(
     onOpenFullscreenTouchLab: () -> Unit,
     onResetTouchLab: () -> Unit,
     onOpenInfo: (String, String) -> Unit,
-    onShowToast: (String) -> Unit
+    onShowToast: (String) -> Unit,
+    measuredLatencyLabel: String? = null,
+    onLatencySample: (Float) -> Unit = {}
 ) {
     item(key = "input_touch_lab_panel") {
         val colors = RubidiumTheme.colors
@@ -203,7 +217,8 @@ private fun LazyListScope.inputTouchTabItems(
                 }
                 Spacer(Modifier.width(spacing.sm))
                 LabPill(
-                    text = "Max $maxPointersReached / ${telemetry.maxSupportedPointers}",
+                    text = telemetry.maxSupportedPointers?.let { "Max $maxPointersReached / $it" }
+                        ?: "Max reached $maxPointersReached",
                     hue = colors.well
                 )
             }
@@ -215,7 +230,8 @@ private fun LazyListScope.inputTouchTabItems(
                 maxPointersReached = maxPointersReached,
                 onPointersUpdated = onPointersUpdated,
                 onGestureDetected = onGestureDetected,
-                surfaceHeight = sizes.treemapHeight
+                surfaceHeight = sizes.treemapHeight,
+                onLatencySample = onLatencySample
             )
 
             if (activePointers.isNotEmpty()) {
@@ -269,7 +285,7 @@ private fun LazyListScope.inputTouchTabItems(
         val colors = RubidiumTheme.colors
         val spacing = RubidiumTheme.spacing
         val typography = RubidiumTheme.typography
-        val gestureKinds = listOf("Tap", "Long-press", "Fling", "Pinch", "Rotate")
+        val gestureKinds = listOf("Tap", "Double-tap", "Long-press", "Fling", "Scroll", "Pinch", "Rotate")
 
         Panel(modifier = Modifier.testTag("input_gesture_log_panel")) {
             Text(
@@ -279,7 +295,7 @@ private fun LazyListScope.inputTouchTabItems(
             )
             Spacer(Modifier.height(spacing.xs))
             Text(
-                text = "Tracks tap, long-press, fling, pinch, and rotate gestures on the Touch lab surface.",
+                text = "Tracks tap, double-tap, long-press, fling, scroll, pinch, and rotate gestures on the Touch lab surface.",
                 style = typography.label,
                 color = colors.muted
             )
@@ -345,8 +361,13 @@ private fun LazyListScope.inputTouchTabItems(
             testTag = "input_latency_group"
         ) {
             SpecRow(
-                label = "Touch latency",
-                value = telemetry.touchLatencyValue,
+                // W4.4 — measured live in the Touch lab (average dispatch
+                // delay); the repository value is only the simulated
+                // fallback. Never a touch-to-photon claim.
+                label = "Input-to-app delay (estimate)",
+                value = measuredLatencyLabel
+                    ?: telemetry.touchLatencyValue.takeIf { it.isNotBlank() && it != "—" }
+                    ?: "Touch the lab to measure",
                 testTag = "input_touch_latency_row",
                 availability = telemetry.availability,
                 isLimitedAffected = true,
@@ -363,7 +384,8 @@ private fun LazyListScope.inputTouchTabItems(
             )
             SpecRow(
                 label = "Max hardware pointers",
-                value = "${telemetry.maxSupportedPointers} simultaneous touches",
+                value = telemetry.maxSupportedPointers?.let { "$it simultaneous touches" }
+                    ?: "Not exposed by Android — max seen so far: $maxPointersReached",
                 testTag = "input_max_hw_pointers_row",
                 availability = telemetry.availability,
                 onCopyFeedback = onShowToast
@@ -762,6 +784,27 @@ internal fun InputDeviceDetailSheet(
                 testTag = "input_sheet_sources",
                 onCopyFeedback = onShowToast
             )
+            Box(Modifier.fillMaxWidth().height(sizes.segBarGap).background(colors.well))
+            SpecRow(
+                label = "Virtual device",
+                value = if (device.isVirtual) "Yes" else "No",
+                testTag = "input_sheet_virtual",
+                onCopyFeedback = onShowToast
+            )
+            Box(Modifier.fillMaxWidth().height(sizes.segBarGap).background(colors.well))
+            SpecRow(
+                label = "Controller number",
+                value = "${device.controllerNumber}",
+                testTag = "input_sheet_controller",
+                onCopyFeedback = onShowToast
+            )
+            Box(Modifier.fillMaxWidth().height(sizes.segBarGap).background(colors.well))
+            SpecRow(
+                label = "Vibrator",
+                value = if (device.hasVibrator) "Yes" else "No",
+                testTag = "input_sheet_vibrator",
+                onCopyFeedback = onShowToast
+            )
             if (!device.touchDimensions.isNullOrBlank()) {
                 Box(Modifier.fillMaxWidth().height(sizes.segBarGap).background(colors.well))
                 SpecRow(
@@ -778,6 +821,15 @@ internal fun InputDeviceDetailSheet(
                 testTag = "input_sheet_descriptor_hash",
                 onCopyFeedback = onShowToast
             )
+            if (device.isExternal) {
+                Spacer(Modifier.height(spacing.sm))
+                Text(
+                    text = "“External” is estimated — vendorId ≠ 0, not virtual, no touchscreen source. Android reports no built-in/external flag.",
+                    style = typography.label,
+                    color = colors.muted,
+                    modifier = Modifier.testTag("input_sheet_external_note")
+                )
+            }
         }
 
         Spacer(Modifier.height(spacing.md))

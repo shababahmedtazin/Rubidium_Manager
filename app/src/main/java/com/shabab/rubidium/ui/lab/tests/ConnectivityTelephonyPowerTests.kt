@@ -14,6 +14,7 @@ import android.net.NetworkRequest
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.telephony.PhoneNumberUtils
 import android.telephony.ServiceState
 import android.telephony.SignalStrength
 import android.telephony.SubscriptionManager
@@ -69,6 +70,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.shabab.rubidium.data.model.TestStatus
+import com.shabab.rubidium.data.real.connectivity.ConnectivityMath
+import com.shabab.rubidium.data.real.connectivity.ConnectivityTestCriteria
+import com.shabab.rubidium.data.real.connectivity.InternetCheck
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
@@ -87,16 +91,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Locale
 import kotlin.coroutines.resume
 
-private const val CELLULAR_CONNECTIVITY_CHECK_URL = "https://connectivitycheck.gstatic.com/generate_204"
-private const val MIN_CELLULAR_SIGNAL_DBM = -110
-
-private val EMERGENCY_NUMBERS = setOf(
-    "911", "112", "999", "000", "110", "119", "100", "101", "102", "108", "995"
-)
+/** W6.6 — cellular data check: how long to wait for a cellular network (prompt: 15 s). */
+private const val CELLULAR_NETWORK_TIMEOUT_MS = 15_000
 
 internal data class SimSlotSnapshot(
     val slotIndex: Int,
@@ -190,7 +189,7 @@ private suspend fun checkCellularOnlyHttp(cm: ConnectivityManager?): Pair<Boolea
                 runCatching { cm.unregisterNetworkCallback(callback) }
             }
             val requested = runCatching {
-                cm.requestNetwork(request, callback, 5_000)
+                cm.requestNetwork(request, callback, CELLULAR_NETWORK_TIMEOUT_MS.toLong())
                 true
             }.getOrDefault(false)
             if (!requested && !finished) {
@@ -199,23 +198,10 @@ private suspend fun checkCellularOnlyHttp(cm: ConnectivityManager?): Pair<Boolea
             }
         }
         val net = cellNetwork ?: return@withContext (false to null)
-        val startNs = System.nanoTime()
-        var conn: HttpURLConnection? = null
-        try {
-            conn = (net.openConnection(URL(CELLULAR_CONNECTIVITY_CHECK_URL)) as? HttpURLConnection)?.apply {
-                connectTimeout = 4_000
-                readTimeout = 4_000
-                instanceFollowRedirects = false
-                requestMethod = "GET"
-                setRequestProperty("Cache-Control", "no-cache")
-            }
-            val code = conn?.responseCode ?: -1
-            val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).toInt().coerceAtLeast(1)
-            (code in 200..399) to elapsedMs
-        } catch (_: Throwable) {
-            false to null
-        } finally {
-            runCatching { conn?.disconnect() }
+        // W6.6 — shared 204 check (3 endpoints, 3 s timeouts, 204 only),
+        // opened through the cellular network so the bytes ride mobile data.
+        return@withContext InternetCheck.check { url ->
+            net.openConnection(url) as? HttpURLConnection
         }
     }
 
@@ -398,10 +384,18 @@ internal fun TestLiveScope.CellularSimTest(
 
     val anySimReady = effective.slots.any { it.isReady }
     val bestSignalDbm = effective.slots.mapNotNull { it.signalDbm }.maxOrNull()
-    val goodSignal = bestSignalDbm != null && bestSignalDbm >= MIN_CELLULAR_SIGNAL_DBM
+    val goodSignal = bestSignalDbm != null &&
+        bestSignalDbm >= ConnectivityTestCriteria.MIN_CELLULAR_SIGNAL_DBM
 
+    // W6.6 — SIM ready + signal ≥ −110 dBm + cellular data works
+    // (see ConnectivityTestCriteria).
+    val cellularPassReady = ConnectivityTestCriteria.cellularTestPasses(
+        simReady = anySimReady,
+        signalDbm = bestSignalDbm,
+        dataReachable = effective.cellularDataReachable
+    )
     LaunchedEffect(anySimReady, goodSignal, effective.cellularDataReachable, effective.dataLatencyMs) {
-        if (anySimReady && goodSignal && effective.cellularDataReachable) {
+        if (cellularPassReady) {
             suggestPass(
                 note = "SIM ready · $bestSignalDbm dBm · cellular data ${effective.dataLatencyMs ?: 0} ms",
                 measuredValues = buildMap {
@@ -525,6 +519,49 @@ internal fun TestLiveScope.CellularSimTest(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+                Spacer(Modifier.height(spacing.xs))
+                Text(
+                    // W6.6 — prompt's disclosure: the check rides mobile data.
+                    text = "Uses a few KB of mobile data.",
+                    style = typography.label,
+                    color = colors.muted
+                )
+            }
+        }
+
+        // W6.6 — no SIM in any slot: the test cannot run; record it
+        // as NotSupported instead of leaving the checklist red forever.
+        val noSimInserted = effective.slots.isNotEmpty() &&
+            effective.slots.all { it.simStateLabel == "Absent" }
+        if (noSimInserted) {
+            item(key = "cell_no_sim") {
+                Panel(testTag = "cell_test_no_sim_panel") {
+                    Text(
+                        text = "No SIM inserted",
+                        style = typography.panelTitle,
+                        color = colors.ink
+                    )
+                    Spacer(Modifier.height(spacing.xs))
+                    Text(
+                        text = "This test needs an active SIM. Insert one and restart the test, or record it as not supported.",
+                        style = typography.body,
+                        color = colors.muted
+                    )
+                    Spacer(Modifier.height(spacing.md))
+                    InkButton(
+                        text = "Record Not supported",
+                        testTag = "cell_test_no_sim_btn",
+                        variant = InkButtonVariant.QUIET,
+                        onClick = {
+                            triggerHaptic(false)
+                            completeTest(
+                                status = TestStatus.NOT_SUPPORTED,
+                                note = "No SIM inserted"
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
 
@@ -571,11 +608,9 @@ internal fun TestLiveScope.CellularSimTest(
 private fun sanitizeDialNumber(raw: String): String =
     raw.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
 
-private fun isEmergencyDialNumber(raw: String): Boolean {
-    val digitsOnly = raw.filter { it.isDigit() }
-    if (digitsOnly.isEmpty()) return false
-    return digitsOnly in EMERGENCY_NUMBERS
-}
+// W6.6 — emergency blocking is ConnectivityMath.isBlockedEmergencyNumber
+// (the prompt's hard-coded list, unit-tested) OR PhoneNumberUtils'
+// device list. The local set/function are gone; one tested place owns it.
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -620,7 +655,10 @@ internal fun TestLiveScope.CallFunctionTest(
     }
 
     val cleaned = sanitizeDialNumber(phoneNumber)
-    val isEmergency = isEmergencyDialNumber(cleaned)
+    // W6.6 — blocked by the tested hard-coded list OR the device's own
+    // emergency list (PhoneNumberUtils). Either one blocks the dialer.
+    val isEmergency = ConnectivityMath.isBlockedEmergencyNumber(cleaned) ||
+        runCatching { PhoneNumberUtils.isEmergencyNumber(cleaned) }.getOrDefault(false)
     val canOpenDialer = cleaned.isNotBlank() && !isEmergency
 
     LazyColumn(
@@ -709,7 +747,8 @@ internal fun TestLiveScope.CallFunctionTest(
                 if (isEmergency) {
                     Spacer(Modifier.height(spacing.sm))
                     LabPill(
-                        text = "Emergency numbers are blocked — enter a personal test number",
+                        // W6.6 — prompt's exact wording.
+                        text = "Emergency numbers are blocked here.",
                         hue = colors.danger,
                         testTag = "call_test_emergency_warning"
                     )

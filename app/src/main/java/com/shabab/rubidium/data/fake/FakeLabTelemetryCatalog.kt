@@ -424,14 +424,16 @@ internal object FakeLabTelemetryCatalog {
             skinMax >= 37.2f || waveA > 0.65f -> ThermalSeverityLevel.LIGHT
             else -> ThermalSeverityLevel.NONE
         }
+        // W3.4 — headroom follows the PowerManager convention: 0 = cool,
+        // 1 = at the severe-throttling threshold. (Was inverted before.)
         val headroom = when (severity) {
-            ThermalSeverityLevel.NONE -> (0.88f - waveB * 0.05f).coerceIn(0.75f, 0.96f)
-            ThermalSeverityLevel.LIGHT -> (0.68f - waveA * 0.06f).coerceIn(0.55f, 0.78f)
-            ThermalSeverityLevel.MODERATE -> 0.42f
-            ThermalSeverityLevel.SEVERE -> 0.18f
+            ThermalSeverityLevel.NONE -> (0.12f + waveB * 0.05f).coerceIn(0.04f, 0.25f)
+            ThermalSeverityLevel.LIGHT -> (0.32f + waveA * 0.06f).coerceIn(0.22f, 0.45f)
+            ThermalSeverityLevel.MODERATE -> 0.58f
+            ThermalSeverityLevel.SEVERE -> 0.82f
         }
         val forecast = when (severity) {
-            ThermalSeverityLevel.NONE -> "Nominal · ${(headroom * 100).roundToInt()}% margin"
+            ThermalSeverityLevel.NONE -> "Nominal · ${((1f - headroom) * 100).roundToInt()}% margin"
             ThermalSeverityLevel.LIGHT -> "Warm · Light clock taper near 41°C skin"
             ThermalSeverityLevel.MODERATE -> "Active mitigation · Reduced boost window"
             ThermalSeverityLevel.SEVERE -> "Heavy throttling active"

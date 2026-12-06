@@ -63,6 +63,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.shabab.rubidium.data.model.LabAvailability
+import com.shabab.rubidium.data.model.TestStatus
+import com.shabab.rubidium.data.real.audio.LOOPBACK_BAND_CENTERS_HZ
+import com.shabab.rubidium.data.real.audio.LOOPBACK_INCONCLUSIVE_PEAK_SNR_DB
+import com.shabab.rubidium.data.real.audio.LoopbackVerdict
+import com.shabab.rubidium.data.real.audio.analyzeLoopback
+import com.shabab.rubidium.data.real.audio.openRawAudioRecord
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
@@ -85,21 +91,22 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.log10
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 private const val SECONDARY_MIC_TAP_PASS_DB = -32.0f
+// W5.6 — acoustic loopback per the prompt: 48 kHz, 1 s noise floor, 4 s
+// log sweep 300 Hz–12 kHz, gain ramps 20% -> 50%.
+private const val LOOPBACK_SAMPLE_RATE = 48_000
 private const val LOOPBACK_MIN_FREQ_HZ = 300.0
 private const val LOOPBACK_MAX_FREQ_HZ = 12_000.0
 private const val LOOPBACK_START_VOLUME = 0.20f
-private const val LOOPBACK_NOISE_BASELINE_MS = 250L
-private const val LOOPBACK_SWEEP_MS = 2_400L
+private const val LOOPBACK_PEAK_VOLUME = 0.50f
+private const val LOOPBACK_RAMP_MS = 1_500L
+private const val LOOPBACK_NOISE_BASELINE_MS = 1_000L
+private const val LOOPBACK_SWEEP_MS = 4_000L
 
 internal data class DeviceMicChannelUi(
     val id: String,
@@ -534,22 +541,28 @@ internal data class LoopbackBandPoint(
     val isWeak: Boolean
 )
 
+/**
+ * W5.6 — verdict follows the prompt table (see
+ * data.real.audio.evaluateLoopback): INCONCLUSIVE when the sweep was not
+ * detected (peak SNR < 12 dB), FAIL on >= 2 adjacent dead bands, PASS
+ * otherwise. [passedCriteria] is true only for PASS.
+ */
 internal data class AcousticLoopbackResult(
     val bands: List<LoopbackBandPoint>,
     val noiseFloorDb: Float,
     val medianSnrDb: Float,
+    val peakSnrDb: Float,
+    val verdict: LoopbackVerdict,
+    val rollOffFreqHz: Int?,
     val weakRanges: List<String>,
     val hasDeadRegion: Boolean,
-    val signalAboveNoise: Boolean
+    val signalAboveNoise: Boolean,
+    /** "300:12.3,352:14.1,..." — stored in measuredValues per the prompt. */
+    val curveCsv: String
 ) {
     val passedCriteria: Boolean
-        get() = signalAboveNoise && !hasDeadRegion
+        get() = verdict == LoopbackVerdict.PASS
 }
-
-private val LOOPBACK_BAND_CENTERS = listOf(
-    315, 400, 500, 630, 800, 1000, 1250, 1600,
-    2000, 2500, 3150, 4000, 5000, 6300, 8000, 10500
-)
 
 private fun formatFreqLabel(hz: Int): String = if (hz >= 1000) {
     val khz = hz / 1000.0
@@ -558,169 +571,59 @@ private fun formatFreqLabel(hz: Int): String = if (hz >= 1000) {
     "${hz}"
 }
 
-private fun radix2FftMagnitudes(re: DoubleArray, im: DoubleArray): DoubleArray {
-    val n = re.size
-    var j = 0
-    for (i in 1 until n) {
-        var bit = n shr 1
-        while (j and bit != 0) {
-            j = j xor bit
-            bit = bit shr 1
-        }
-        j = j xor bit
-        if (i < j) {
-            val tr = re[i]; re[i] = re[j]; re[j] = tr
-            val ti = im[i]; im[i] = im[j]; im[j] = ti
-        }
-    }
-    var len = 2
-    while (len <= n) {
-        val ang = -2.0 * PI / len
-        val wlenRe = cos(ang)
-        val wlenIm = sin(ang)
-        var i = 0
-        while (i < n) {
-            var wRe = 1.0
-            var wIm = 0.0
-            for (k in 0 until len / 2) {
-                val uRe = re[i + k]
-                val uIm = im[i + k]
-                val vRe = re[i + k + len / 2] * wRe - im[i + k + len / 2] * wIm
-                val vIm = re[i + k + len / 2] * wIm + im[i + k + len / 2] * wRe
-                re[i + k] = uRe + vRe
-                im[i + k] = uIm + vIm
-                re[i + k + len / 2] = uRe - vRe
-                im[i + k + len / 2] = uIm - vIm
-                val nextRe = wRe * wlenRe - wIm * wlenIm
-                wIm = wRe * wlenIm + wIm * wlenRe
-                wRe = nextRe
-            }
-            i += len
-        }
-        len = len shl 1
-    }
-    return DoubleArray(n / 2) { idx ->
-        sqrt(re[idx] * re[idx] + im[idx] * im[idx]) / (n / 2.0)
-    }
-}
-
-private fun maxBandEnergyPerBin(samples: ShortArray, fftSize: Int, sampleRate: Int): DoubleArray {
-    val bandPeaks = DoubleArray(LOOPBACK_BAND_CENTERS.size) { 1e-8 }
-    if (samples.size < fftSize) return bandPeaks
-
-    val hann = DoubleArray(fftSize) { i -> 0.5 * (1.0 - cos(2.0 * PI * i / (fftSize - 1))) }
-    val hop = fftSize / 2
-    val re = DoubleArray(fftSize)
-    val im = DoubleArray(fftSize)
-    val freqPerBin = sampleRate.toDouble() / fftSize.toDouble()
-
-    var start = 0
-    while (start + fftSize <= samples.size) {
-        for (i in 0 until fftSize) {
-            re[i] = (samples[start + i].toDouble() / Short.MAX_VALUE.toDouble()) * hann[i]
-            im[i] = 0.0
-        }
-        val mags = radix2FftMagnitudes(re, im)
-        for (bIdx in LOOPBACK_BAND_CENTERS.indices) {
-            val center = LOOPBACK_BAND_CENTERS[bIdx].toDouble()
-            val lowHz = center * 0.86
-            val highHz = center * 1.15
-            val kMin = max(1, (lowHz / freqPerBin).toInt())
-            val kMax = min(mags.size - 1, (highHz / freqPerBin).toInt())
-            var bandSumSq = 0.0
-            for (k in kMin..kMax) {
-                bandSumSq += mags[k] * mags[k]
-            }
-            val rmsMag = sqrt(bandSumSq / max(1, kMax - kMin + 1))
-            if (rmsMag > bandPeaks[bIdx]) {
-                bandPeaks[bIdx] = rmsMag
-            }
-        }
-        start += hop
-    }
-    return bandPeaks
-}
-
+/**
+ * W5.6 — the analysis lives in data.real.audio (pure, unit-tested):
+ * 24 log-spaced bands, per-band time windows from the known sweep rate,
+ * verdict per the prompt table. This adapter only maps the pure result
+ * onto the UI model.
+ */
 internal fun computeAcousticFftResponse(
     ambientSamples: ShortArray,
     sweepSamples: ShortArray,
-    sampleRate: Int = AUDIO_TEST_SAMPLE_RATE
+    sampleRate: Int = LOOPBACK_SAMPLE_RATE
 ): AcousticLoopbackResult {
-    val fftSize = 2048
-    val noiseBands = maxBandEnergyPerBin(ambientSamples, fftSize, sampleRate)
-    val signalBands = maxBandEnergyPerBin(sweepSamples, fftSize, sampleRate)
-
-    var noiseSumSq = 0.0
-    if (ambientSamples.isNotEmpty()) {
-        for (s in ambientSamples) {
-            val v = s.toDouble() / Short.MAX_VALUE.toDouble()
-            noiseSumSq += v * v
-        }
+    val analysis = analyzeLoopback(
+        ambientSamples = ambientSamples,
+        sweepSamples = sweepSamples,
+        sampleRate = sampleRate,
+        sweepDurationSec = LOOPBACK_SWEEP_MS / 1_000.0
+    )
+    val evaluation = analysis.evaluation
+    val deadSet = evaluation.deadBandIndices.toSet()
+    val points = analysis.bands.map { band ->
+        LoopbackBandPoint(
+            centerFreqHz = band.centerFreqHz,
+            label = formatFreqLabel(band.centerFreqHz),
+            levelDbAboveNoise = band.snrDb,
+            isWeak = deadSet.contains(analysis.bands.indexOf(band))
+        )
     }
-    val overallNoiseRms = if (ambientSamples.isNotEmpty()) {
-        sqrt(noiseSumSq / ambientSamples.size).coerceAtLeast(1e-5)
-    } else {
-        1e-4
-    }
-    val noiseFloorDb = (20.0 * log10(overallNoiseRms)).toFloat().coerceIn(-75f, 0f)
-
-    val snrPerBand = FloatArray(LOOPBACK_BAND_CENTERS.size) { idx ->
-        val refNoise = max(noiseBands[idx], 1e-5)
-        val sig = max(signalBands[idx], 1e-5)
-        (20.0 * log10(sig / refNoise)).toFloat().coerceIn(-12f, 60f)
-    }
-
-    val maxSnr = snrPerBand.maxOrNull() ?: 0f
-    val sortedSnr = snrPerBand.sorted()
-    val medianSnr = sortedSnr[sortedSnr.size / 2]
-    val signalAboveNoise = medianSnr >= 8.0f
-
-    val weakFlags = BooleanArray(snrPerBand.size) { idx ->
-        snrPerBand[idx] < 4.0f || (maxSnr - snrPerBand[idx]) > 18.0f
-    }
-
-    // Group contiguous weak bands into readable ranges
+    // Group contiguous dead bands into readable ranges ("7417–8707 Hz").
     val weakRanges = mutableListOf<String>()
     var runStart = -1
-    var maxContiguousWeak = 0
-    for (i in weakFlags.indices) {
-        if (weakFlags[i]) {
-            if (runStart == -1) runStart = i
-        } else if (runStart != -1) {
-            val len = i - runStart
-            if (len > maxContiguousWeak) maxContiguousWeak = len
-            val low = formatFreqLabel(LOOPBACK_BAND_CENTERS[runStart])
-            val high = formatFreqLabel(LOOPBACK_BAND_CENTERS[i - 1])
-            weakRanges.add(if (runStart == i - 1) "$low Hz" else "$low–$high Hz")
+    val dead = evaluation.deadBandIndices
+    for (i in dead.indices) {
+        if (runStart == -1) runStart = dead[i]
+        val isLast = i == dead.lastIndex
+        val nextBreaks = !isLast && dead[i + 1] != dead[i] + 1
+        if (isLast || nextBreaks) {
+            val low = formatFreqLabel(LOOPBACK_BAND_CENTERS_HZ[runStart])
+            val high = formatFreqLabel(LOOPBACK_BAND_CENTERS_HZ[dead[i]])
+            weakRanges.add(if (runStart == dead[i]) "$low Hz" else "$low–$high Hz")
             runStart = -1
         }
     }
-    if (runStart != -1) {
-        val len = weakFlags.size - runStart
-        if (len > maxContiguousWeak) maxContiguousWeak = len
-        val low = formatFreqLabel(LOOPBACK_BAND_CENTERS[runStart])
-        val high = formatFreqLabel(LOOPBACK_BAND_CENTERS.last())
-        weakRanges.add(if (runStart == weakFlags.lastIndex) "$low Hz" else "$low–$high Hz")
-    }
-
-    val hasDeadRegion = !signalAboveNoise || maxContiguousWeak >= 3
-
-    val points = LOOPBACK_BAND_CENTERS.mapIndexed { idx, hz ->
-        LoopbackBandPoint(
-            centerFreqHz = hz,
-            label = formatFreqLabel(hz),
-            levelDbAboveNoise = snrPerBand[idx],
-            isWeak = weakFlags[idx]
-        )
-    }
-
     return AcousticLoopbackResult(
         bands = points,
-        noiseFloorDb = noiseFloorDb,
-        medianSnrDb = medianSnr,
+        noiseFloorDb = analysis.noiseFloorDb,
+        medianSnrDb = evaluation.medianSnrDb,
+        peakSnrDb = evaluation.peakSnrDb,
+        verdict = evaluation.verdict,
+        rollOffFreqHz = evaluation.rollOffFreqHz,
         weakRanges = weakRanges,
-        hasDeadRegion = hasDeadRegion,
-        signalAboveNoise = signalAboveNoise
+        hasDeadRegion = evaluation.verdict == LoopbackVerdict.FAIL,
+        signalAboveNoise = evaluation.peakSnrDb >= LOOPBACK_INCONCLUSIVE_PEAK_SNR_DB,
+        curveCsv = analysis.curveCsv
     )
 }
 
@@ -735,32 +638,21 @@ private suspend fun runLiveAcousticLoopbackCheck(
         return@withContext computeAcousticFftResponse(ShortArray(2048), ShortArray(2048))
     }
 
+    // W5.6 — 48 kHz, least-processed source: UNPROCESSED when the device
+    // reports support, else MIC with AGC/NS/AEC explicitly disabled.
     val minRecBuf = AudioRecord.getMinBufferSize(
-        AUDIO_TEST_SAMPLE_RATE,
+        LOOPBACK_SAMPLE_RATE,
         AudioFormat.CHANNEL_IN_MONO,
         AudioFormat.ENCODING_PCM_16BIT
     ).coerceAtLeast(4096)
-
-    val audioRecord = runCatching {
-        AudioRecord(
-            MediaRecorder.AudioSource.UNPROCESSED,
-            AUDIO_TEST_SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minRecBuf * 2
-        ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
-    }.getOrNull() ?: runCatching {
-        AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            AUDIO_TEST_SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minRecBuf * 2
-        ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
-    }.getOrNull()
+    val audioRecord = openRawAudioRecord(
+        audioManager = audioManager,
+        sampleRate = LOOPBACK_SAMPLE_RATE,
+        bufferSizeBytes = minRecBuf * 2
+    )
 
     val minPlayBuf = AudioTrack.getMinBufferSize(
-        AUDIO_TEST_SAMPLE_RATE,
+        LOOPBACK_SAMPLE_RATE,
         AudioFormat.CHANNEL_OUT_STEREO,
         AudioFormat.ENCODING_PCM_16BIT
     ).coerceAtLeast(4096)
@@ -775,7 +667,7 @@ private suspend fun runLiveAcousticLoopbackCheck(
             )
             .setAudioFormat(
                 AudioFormat.Builder()
-                    .setSampleRate(AUDIO_TEST_SAMPLE_RATE)
+                    .setSampleRate(LOOPBACK_SAMPLE_RATE)
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                     .build()
@@ -793,7 +685,7 @@ private suspend fun runLiveAcousticLoopbackCheck(
         runCatching { audioRecord?.startRecording() }
         val readBuf = ShortArray(1024)
 
-        // Phase 1: Capture ambient noise floor before any tone plays
+        // Phase 1: Capture the ambient noise floor (1 s) before any tone.
         val noiseStart = System.currentTimeMillis()
         while (isActive && System.currentTimeMillis() - noiseStart < LOOPBACK_NOISE_BASELINE_MS) {
             if (audioManager?.mode == AudioManager.MODE_IN_CALL) break
@@ -805,9 +697,11 @@ private suspend fun runLiveAcousticLoopbackCheck(
             }
         }
 
-        // Phase 2: Play 300 Hz -> 12 kHz sweep starting at 20% gain while recording simultaneously
+        // Phase 2: Play the 300 Hz -> 12 kHz log sweep over 4 s while
+        // recording. Gain starts at 20% and ramps to 50% over 1.5 s
+        // (W5.5 safety ramp, capped at the prompt's 0.5).
         val sweepDurationSec = LOOPBACK_SWEEP_MS / 1_000.0
-        val totalFrames = (AUDIO_TEST_SAMPLE_RATE * sweepDurationSec).toInt()
+        val totalFrames = (LOOPBACK_SAMPLE_RATE * sweepDurationSec).toInt()
         val ratio = LOOPBACK_MAX_FREQ_HZ / LOOPBACK_MIN_FREQ_HZ
         val recJob = async {
             val sweepStart = System.currentTimeMillis()
@@ -831,7 +725,7 @@ private suspend fun runLiveAcousticLoopbackCheck(
             val pcm = ShortArray(chunkFrames * 2)
             var frameCursor = 0
             var phase = 0.0
-            val rampFrames = (AUDIO_TEST_SAMPLE_RATE * 0.6).toInt().coerceAtLeast(1)
+            val rampFrames = (LOOPBACK_SAMPLE_RATE * LOOPBACK_RAMP_MS / 1_000L).toInt().coerceAtLeast(1)
 
             while (isActive && frameCursor < totalFrames) {
                 if (audioManager?.mode == AudioManager.MODE_IN_CALL) break
@@ -840,10 +734,13 @@ private suspend fun runLiveAcousticLoopbackCheck(
                     val idx = frameCursor + i
                     val tFrac = idx.toDouble() / totalFrames.toDouble()
                     val freq = LOOPBACK_MIN_FREQ_HZ * ratio.pow(tFrac)
-                    phase += 2.0 * PI * freq / AUDIO_TEST_SAMPLE_RATE
+                    phase += 2.0 * PI * freq / LOOPBACK_SAMPLE_RATE
                     if (phase > 2.0 * PI) phase -= 2.0 * PI
+                    // 0.20 -> 0.50 over the first 1.5 s, then hold at 0.50.
                     val ramp = (idx.toFloat() / rampFrames.toFloat()).coerceIn(0f, 1f)
-                    val s = (sin(phase) * LOOPBACK_START_VOLUME * ramp * Short.MAX_VALUE * 0.72)
+                    val gain = LOOPBACK_START_VOLUME +
+                        (LOOPBACK_PEAK_VOLUME - LOOPBACK_START_VOLUME) * ramp
+                    val s = (sin(phase) * gain * Short.MAX_VALUE * 0.72)
                         .roundToInt()
                         .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                         .toShort()
@@ -939,20 +836,37 @@ internal fun TestLiveScope.AcousticLoopbackTest(
     }
 
     val effectiveResult = resultOverride ?: result
+    // W5.6 — verdict per the prompt table. PASS auto-suggests; FAIL and
+    // INCONCLUSIVE complete explicitly so the user sees the verdict and
+    // the reason instead of a silent non-pass.
     LaunchedEffect(effectiveResult) {
         effectiveResult?.let { r ->
-            if (r.passedCriteria) {
-                suggestPass(
+            val measured = mapOf(
+                "medianSnrDb" to String.format(Locale.US, "%.1f dB", r.medianSnrDb),
+                "peakSnrDb" to String.format(Locale.US, "%.1f dB", r.peakSnrDb),
+                "noiseFloorDb" to String.format(Locale.US, "%.1f dBFS", r.noiseFloorDb),
+                "weakRanges" to r.weakRanges.joinToString(", ").ifEmpty { "None" },
+                "rollOffHz" to (r.rollOffFreqHz?.toString() ?: "None"),
+                "curveCsv" to r.curveCsv
+            )
+            when (r.verdict) {
+                LoopbackVerdict.PASS -> suggestPass(
                     note = String.format(
                         Locale.US,
                         "Simple acoustic loopback check passed (median SNR %.1f dB, 300 Hz–12 kHz)",
                         r.medianSnrDb
                     ),
-                    measuredValues = mapOf(
-                        "medianSnrDb" to String.format(Locale.US, "%.1f dB", r.medianSnrDb),
-                        "noiseFloorDb" to String.format(Locale.US, "%.1f dBFS", r.noiseFloorDb),
-                        "weakRanges" to r.weakRanges.joinToString(", ").ifEmpty { "None" }
-                    )
+                    measuredValues = measured
+                )
+                LoopbackVerdict.FAIL -> completeTest(
+                    TestStatus.FAIL,
+                    note = "Dead frequency bands: ${r.weakRanges.joinToString(", ")}",
+                    measuredValues = measured
+                )
+                LoopbackVerdict.INCONCLUSIVE -> completeTest(
+                    TestStatus.SKIPPED,
+                    note = "Inconclusive: sweep not detected, retry in a quiet room with volume up",
+                    measuredValues = measured
                 )
             }
         }
@@ -1020,7 +934,7 @@ internal fun TestLiveScope.AcousticLoopbackTest(
                         ) {
                             SignalDot(color = colors.hardwareHue)
                             Text(
-                                text = "Quiet room check · Starts at 20%",
+                                text = "Quiet room check · Starts at 20%, ramps to 50%",
                                 style = typography.panelTitle,
                                 color = colors.ink
                             )
@@ -1034,7 +948,7 @@ internal fun TestLiveScope.AcousticLoopbackTest(
                     }
                     Spacer(Modifier.height(spacing.xs))
                     Text(
-                        text = "Hold the phone in a quiet room away from vents. Rubidium plays a gentle 300 Hz to 12 kHz sweep starting at 20% volume while recording with your microphone to run a live FFT check.",
+                        text = "Hold the phone in a quiet room away from vents. Rubidium plays a gentle 300 Hz to 12 kHz sweep over 4 seconds, starting at 20% volume and ramping to 50%, while recording with your microphone to run a live FFT check.",
                         style = typography.body,
                         color = colors.muted
                     )
@@ -1081,8 +995,12 @@ internal fun TestLiveScope.AcousticLoopbackTest(
                         }
                         effectiveResult?.let { res ->
                             LabPill(
-                                text = if (res.passedCriteria) "Band OK" else "Weak / noisy",
-                                hue = if (res.passedCriteria) colors.cleanHue else colors.danger,
+                                text = when (res.verdict) {
+                                    LoopbackVerdict.PASS -> "Band OK"
+                                    LoopbackVerdict.FAIL -> "Dead bands"
+                                    LoopbackVerdict.INCONCLUSIVE -> "Inconclusive"
+                                },
+                                hue = if (res.passedCriteria) colors.cleanHue else if (res.verdict == LoopbackVerdict.INCONCLUSIVE) colors.well else colors.danger,
                                 testTag = "loopback_result_pill"
                             )
                         }
@@ -1198,17 +1116,19 @@ internal fun TestLiveScope.AcousticLoopbackTest(
                         horizontalArrangement = Arrangement.spacedBy(spacing.xs),
                         verticalArrangement = Arrangement.spacedBy(spacing.xs)
                     ) {
-                        LabPill(text = "315 Hz", hue = colors.well)
+                        LabPill(text = "300 Hz", hue = colors.well)
                         LabPill(text = "1 kHz", hue = colors.well)
-                        LabPill(text = "3.15 kHz", hue = colors.well)
-                        LabPill(text = "10.5 kHz", hue = colors.well)
+                        LabPill(text = "3.3 kHz", hue = colors.well)
+                        LabPill(text = "10.2 kHz", hue = colors.well)
                     }
 
                     Spacer(Modifier.height(spacing.md))
                     val weakSummary = when {
-                        effectiveResult == null -> "Weak frequency ranges will appear after running the sweep."
-                        effectiveResult.weakRanges.isEmpty() -> "Weak frequency ranges: None (balanced 300 Hz–12 kHz response)"
-                        else -> "Weak frequency ranges: ${effectiveResult.weakRanges.joinToString(", ")}"
+                        effectiveResult == null -> "Dead frequency ranges will appear after running the sweep."
+                        effectiveResult.verdict == LoopbackVerdict.INCONCLUSIVE ->
+                            "Inconclusive: sweep not detected (peak SNR ${String.format(Locale.US, "%.1f", effectiveResult.peakSnrDb)} dB < 12 dB). Retry in a quiet room with volume up."
+                        effectiveResult.weakRanges.isEmpty() -> "Dead frequency ranges: None (balanced 300 Hz–12 kHz response)"
+                        else -> "Dead frequency ranges: ${effectiveResult.weakRanges.joinToString(", ")}"
                     }
                     Text(
                         text = weakSummary,

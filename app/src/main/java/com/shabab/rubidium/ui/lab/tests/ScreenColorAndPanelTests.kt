@@ -61,6 +61,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import com.shabab.rubidium.data.model.DisplayTestPattern
 import com.shabab.rubidium.data.model.TestStatus
+import com.shabab.rubidium.data.real.display.PanelTypeEstimate
+import com.shabab.rubidium.data.real.display.estimatePanelType
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
@@ -110,6 +112,10 @@ fun TestLiveScope.LcdColorDeadPixelTest() {
     val sizes = RubidiumTheme.sizes
     val typography = RubidiumTheme.typography
     val triggerHaptic = rememberInstrumentHaptic()
+
+    // W4.4 — colour fields are judged at maximum brightness, restored
+    // on exit (window attribute, no permission needed).
+    MaxBrightnessEffect(enabled = true)
 
     var colorIndex by remember { mutableIntStateOf(0) }
     var visitedCount by remember { mutableIntStateOf(1) }
@@ -534,11 +540,13 @@ fun TestLiveScope.PanelTypeCheckTest() {
                             onClick = {
                                 triggerHaptic(false)
                                 sawBrightnessPulse = true
-                                val estimate = if (sawEdgeGlow == true) "Likely LCD" else "Likely OLED"
+                                // W4.4 — both answers feed the estimator; a
+                                // pulse alone no longer forces "Likely OLED".
+                                val estimate = estimatePanelType(sawEdgeGlow, true)
                                 suggestPass(
-                                    note = "$estimate (estimated)",
+                                    note = "${estimate.label} (estimated)",
                                     measuredValues = mapOf(
-                                        "estimate" to estimate,
+                                        "estimate" to estimate.label,
                                         "edgeGlow" to (sawEdgeGlow == true).toString(),
                                         "brightnessPulse" to "true"
                                     )
@@ -555,11 +563,11 @@ fun TestLiveScope.PanelTypeCheckTest() {
                             onClick = {
                                 triggerHaptic(false)
                                 sawBrightnessPulse = false
-                                val estimate = if (sawEdgeGlow == true) "Likely LCD" else "Likely OLED"
+                                val estimate = estimatePanelType(sawEdgeGlow, false)
                                 suggestPass(
-                                    note = "$estimate (estimated)",
+                                    note = "${estimate.label} (estimated)",
                                     measuredValues = mapOf(
-                                        "estimate" to estimate,
+                                        "estimate" to estimate.label,
                                         "edgeGlow" to (sawEdgeGlow == true).toString(),
                                         "brightnessPulse" to "false"
                                     )
@@ -574,9 +582,16 @@ fun TestLiveScope.PanelTypeCheckTest() {
         }
 
         PanelCheckStep.RESULT -> {
-            val isLcd = sawEdgeGlow == true
-            val resultLabel = if (isLcd) "Likely LCD" else "Likely OLED"
-            val resultHue = if (isLcd) colors.filesHue else colors.cleanHue
+            // W4.4 — the result comes from the two-answer estimator, so
+            // contradictory answers show Inconclusive instead of silently
+            // picking a panel type.
+            val estimate = estimatePanelType(sawEdgeGlow, sawBrightnessPulse)
+            val resultLabel = estimate.label
+            val resultHue = when (estimate) {
+                PanelTypeEstimate.LIKELY_LCD -> colors.filesHue
+                PanelTypeEstimate.LIKELY_OLED -> colors.cleanHue
+                PanelTypeEstimate.INCONCLUSIVE -> colors.muted
+            }
 
             Column(
                 modifier = Modifier
@@ -860,6 +875,10 @@ fun TestLiveScope.BurnInCheckTest(
     var phase by remember { mutableStateOf(BurnInPhase.WHITE_SOAK) }
     var remainingSeconds by remember(whiteDurationSeconds) { mutableIntStateOf(whiteDurationSeconds.coerceAtLeast(1)) }
     var runGeneration by remember { mutableIntStateOf(0) }
+
+    // W4.4 — burn-in is judged at maximum brightness, restored on exit
+    // (window attribute, no permission needed).
+    MaxBrightnessEffect(enabled = true)
 
     LaunchedEffect(runGeneration, whiteDurationSeconds) {
         phase = BurnInPhase.WHITE_SOAK

@@ -61,6 +61,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.draw.clip
 import com.shabab.rubidium.data.model.TestStatus
+import com.shabab.rubidium.data.real.input.TouchTestMath
 import com.shabab.rubidium.ui.design.components.SegBar
 import com.shabab.rubidium.ui.design.components.SignalDot
 import com.shabab.rubidium.ui.design.RubidiumTheme
@@ -73,7 +74,6 @@ import com.shabab.rubidium.ui.design.components.Segmented
 import com.shabab.rubidium.ui.design.lab.LabPill
 import com.shabab.rubidium.ui.design.modifiers.rememberInstrumentHaptic
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -325,10 +325,11 @@ fun TestLiveScope.TouchDrawingTest() {
     var gridRows by remember { mutableIntStateOf(10) }
     var isDrawing by remember { mutableStateOf(false) }
 
-    val coveragePct = if (totalCells > 0) {
-        ((touchedCells.size.toFloat() / totalCells.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
-    } else {
-        0
+    // W4.4 — coverage/unmarked math is pure (TouchTestMath) so it is
+    // unit-tested; the grid dims come from the window size.
+    val coveragePct = TouchTestMath.coveragePct(touchedCells.size, totalCells)
+    val unmarkedCells = remember(touchedCells, totalCells, gridCols) {
+        TouchTestMath.unmarkedCells(totalCells, touchedCells)
     }
 
     val markSegmentCells: (Offset, Offset) -> Unit = { from, to ->
@@ -350,11 +351,7 @@ fun TestLiveScope.TouchDrawingTest() {
             added.add(r * cols + c)
         }
         touchedCells = added
-        val pct = if (totalCells > 0) {
-            ((added.size.toFloat() / totalCells.toFloat()) * 100f).roundToInt()
-        } else {
-            0
-        }
+        val pct = TouchTestMath.coveragePct(added.size, totalCells)
         if (pct >= 99) {
             suggestPass(
                 note = "Reached $pct% touch drawing coverage",
@@ -376,8 +373,7 @@ fun TestLiveScope.TouchDrawingTest() {
         val cellPx = with(density) { sizes.touchDrawGridCellSize.toPx() }
         val wPx = with(density) { maxWidth.toPx() }.roundToInt().coerceAtLeast(1)
         val hPx = with(density) { maxHeight.toPx() }.roundToInt().coerceAtLeast(1)
-        val cols = (wPx / cellPx).roundToInt().coerceAtLeast(6)
-        val rows = (hPx / cellPx).roundToInt().coerceAtLeast(10)
+        val (cols, rows) = TouchTestMath.gridDims(wPx, hPx, cellPx)
 
         canvasWidthPx = wPx
         canvasHeightPx = hPx
@@ -546,6 +542,18 @@ fun TestLiveScope.TouchDrawingTest() {
                     },
                     testTagPrefix = "touch_draw_mode"
                 )
+                // W4.4 — list the cells still untouched so the user can see
+                // exactly which corner was missed (first 12 + count).
+                if (touchedCells.isNotEmpty() && coveragePct < 99 && unmarkedCells.isNotEmpty()) {
+                    Spacer(Modifier.height(spacing.sm))
+                    Text(
+                        text = "Unmarked: ${unmarkedCells.take(12).joinToString(", ") { TouchTestMath.cellLabel(it, gridCols) }}" +
+                            if (unmarkedCells.size > 12) " …+${unmarkedCells.size - 12} more" else "",
+                        style = typography.label,
+                        color = colors.muted,
+                        modifier = Modifier.testTag("touch_draw_unmarked")
+                    )
+                }
             }
         }
     }
@@ -583,9 +591,14 @@ fun TestLiveScope.TouchPressureSizeTest(
         liveSize = s
         if (p > maxPressure) maxPressure = p
         if (s > maxSize) maxSize = s
-        if (p > 0.005f && distinctPressureLevels.none { abs(it - p) < 0.04f }) {
-            distinctPressureLevels.add(p)
-            triggerHaptic(false)
+        // W4.4 — distinct levels are 0.05 buckets (TouchTestMath), so two
+        // readings 0.04 apart no longer count as two levels.
+        if (p > 0.005f) {
+            val bucket = TouchTestMath.quantizePressure(p)
+            if (distinctPressureLevels.none { it == bucket }) {
+                distinctPressureLevels.add(bucket)
+                triggerHaptic(false)
+            }
         }
     }
 

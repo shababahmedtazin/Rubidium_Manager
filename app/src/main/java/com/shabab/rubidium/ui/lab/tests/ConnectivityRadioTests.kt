@@ -70,6 +70,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.shabab.rubidium.data.real.connectivity.ConnectivityTestCriteria
+import com.shabab.rubidium.data.real.connectivity.InternetCheck
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
@@ -82,14 +84,10 @@ import com.shabab.rubidium.ui.design.lab.LabPill
 import com.shabab.rubidium.ui.design.lab.maskLabSensitiveValue
 import com.shabab.rubidium.ui.design.modifiers.rememberInstrumentHaptic
 import com.shabab.rubidium.ui.design.shapes.RubidiumShape
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
-import java.net.URL
 
-private const val CONNECTIVITY_CHECK_URL = "https://connectivitycheck.gstatic.com/generate_204"
 private const val BT_DISCOVERY_DURATION_SEC = 10
 
 internal fun Context.hasAllPermissions(permissions: Array<String>): Boolean {
@@ -230,29 +228,16 @@ private fun findActiveWifiNetwork(cm: ConnectivityManager?): Network? {
     }.getOrNull()
 }
 
+/**
+ * W6.6 — Wi-Fi internet check, bound to the Wi-Fi network. Shared
+ * [InternetCheck]: three generate_204 endpoints, 3 s timeouts, 204 only.
+ */
 private suspend fun checkWifiHttpLatency(
     cm: ConnectivityManager?,
     network: Network?
-): Pair<Boolean, Int?> = withContext(Dispatchers.IO) {
-    val targetNetwork = network ?: findActiveWifiNetwork(cm) ?: return@withContext (false to null)
-    val startNs = System.nanoTime()
-    var conn: HttpURLConnection? = null
-    return@withContext try {
-        conn = (targetNetwork.openConnection(URL(CONNECTIVITY_CHECK_URL)) as? HttpURLConnection)?.apply {
-            connectTimeout = 4_000
-            readTimeout = 4_000
-            instanceFollowRedirects = false
-            requestMethod = "GET"
-            setRequestProperty("Cache-Control", "no-cache")
-        }
-        val code = conn?.responseCode ?: -1
-        val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).toInt().coerceAtLeast(1)
-        (code in 200..399) to elapsedMs
-    } catch (_: Throwable) {
-        false to null
-    } finally {
-        runCatching { conn?.disconnect() }
-    }
+): Pair<Boolean, Int?> {
+    val targetNetwork = network ?: findActiveWifiNetwork(cm) ?: return (false to null)
+    return InternetCheck.check { url -> targetNetwork.openConnection(url) as? HttpURLConnection }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -352,7 +337,8 @@ internal fun TestLiveScope.WifiModuleTest(
                     internetNote = if (ok) {
                         "HTTP 204 reachable · ${latency ?: 0} ms"
                     } else {
-                        "No internet reply over Wi-Fi"
+                        // W6.6 — prompt's failure wording.
+                        "Connected but no internet"
                     }
                 )
             }
@@ -449,13 +435,30 @@ internal fun TestLiveScope.WifiModuleTest(
         return
     }
 
-    LaunchedEffect(effective.wifiEnabled, effective.connected, effective.internetReachable, effective.latencyMs) {
-        if (effective.wifiEnabled && effective.connected && effective.internetReachable) {
+    // W6.6 — Pass needs all four (see ConnectivityTestCriteria):
+    // Wi-Fi on, ≥1 network found, connected with RSSI ≥ −85 dBm,
+    // and the 204 latency check OK.
+    val wifiPassReady = ConnectivityTestCriteria.wifiTestPasses(
+        wifiEnabled = effective.wifiEnabled,
+        networksFound = effective.scanCount,
+        connected = effective.connected,
+        rssiDbm = effective.rssiDbm,
+        internetReachable = effective.internetReachable
+    )
+    LaunchedEffect(
+        effective.wifiEnabled,
+        effective.scanCount,
+        effective.connected,
+        effective.rssiDbm,
+        effective.internetReachable,
+        effective.latencyMs
+    ) {
+        if (wifiPassReady) {
             suggestPass(
                 note = "Wi-Fi connected & HTTP reachable (${effective.latencyMs ?: 0} ms)",
                 measuredValues = buildMap {
-                    put("scanCount", effective.scanCount.toString())
-                    effective.rssiDbm?.let { put("rssiDbm", "$it dBm") }
+                    put("networksFound", effective.scanCount.toString())
+                    effective.rssiDbm?.let { put("rssi", "$it dBm") }
                     effective.latencyMs?.let { put("latencyMs", "$it ms") }
                 }
             )
@@ -488,13 +491,16 @@ internal fun TestLiveScope.WifiModuleTest(
         ),
         SensorChecklistStep(
             id = "connected",
-            label = "Connected",
+            label = "Connected (RSSI ≥ −85 dBm)",
             detail = if (effective.connected) {
-                "$displayedNetworkName · ${effective.rssiDbm?.let { "$it dBm" } ?: "— dBm"}"
+                val rssiText = effective.rssiDbm?.let { "$it dBm" } ?: "— dBm"
+                val weak = effective.rssiDbm?.let { it < ConnectivityTestCriteria.MIN_WIFI_RSSI_DBM } == true
+                "$displayedNetworkName · $rssiText" + if (weak) " — too weak, move closer" else ""
             } else {
                 "Not connected to an access point"
             },
-            confirmed = effective.connected
+            confirmed = effective.connected &&
+                (effective.rssiDbm ?: Int.MIN_VALUE) >= ConnectivityTestCriteria.MIN_WIFI_RSSI_DBM
         ),
         SensorChecklistStep(
             id = "internet",
@@ -914,11 +920,14 @@ internal fun TestLiveScope.BluetoothModuleTest(
         effective.adapterPresent,
         effective.enabled,
         effective.discoveredDevices.size,
+        effective.pairedCount,
         effective.connectedCount
     ) {
+        // W6.6 — Pass when enabled AND (≥1 discovered OR ≥1 bonded).
+        // Connected devices count too (a connected device is bonded).
         if (effective.adapterPresent &&
             effective.enabled &&
-            (effective.discoveredDevices.isNotEmpty() || effective.connectedCount > 0)
+            (effective.discoveredDevices.isNotEmpty() || effective.pairedCount > 0 || effective.connectedCount > 0)
         ) {
             suggestPass(
                 note = "Bluetooth ready · ${effective.discoveredDevices.size} discovered, ${effective.connectedCount} connected",

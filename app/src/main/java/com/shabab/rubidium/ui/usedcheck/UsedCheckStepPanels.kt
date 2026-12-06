@@ -225,6 +225,10 @@ internal fun UsedCheckStepSpecialHeader(
     onOpenAddImeiSheet: () -> Unit,
     onUpdateBoxImei: (String) -> Unit,
     onOpenCheckersSheet: () -> Unit,
+    onLookupModel: () -> Unit,
+    onSelectChecker: (String) -> Unit,
+    onSelectOfficialResult: (ImeiOfficialResult) -> Unit,
+    onRunBlacklistCheck: () -> Unit,
     onAttachPhotoUri: (String) -> Unit,
     onRemovePhotoUri: (String) -> Unit,
     onRunChargeTest: () -> Unit,
@@ -244,7 +248,11 @@ internal fun UsedCheckStepSpecialHeader(
             onOpenAddImeiSheet = onOpenAddImeiSheet,
             onUpdateBoxImei = onUpdateBoxImei,
             onOpenCheckersSheet = onOpenCheckersSheet,
-            onShowMessage = onShowMessage
+            onShowMessage = onShowMessage,
+            onLookupModel = onLookupModel,
+            onSelectChecker = onSelectChecker,
+            onSelectOfficialResult = onSelectOfficialResult,
+            onRunBlacklistCheck = onRunBlacklistCheck
         )
         UsedCheckStepKind.BODY_WATER -> BodyWaterPhotosPanel(
             attachedUris = uiState.persisted.attachedPhotoUris,
@@ -730,6 +738,8 @@ private fun BatteryVerdictHeaderPanel(
         BatteryVerdictTier.GOOD -> colors.cleanHue
         BatteryVerdictTier.FAIR -> colors.filesHue
         BatteryVerdictTier.REPLACE_SOON -> colors.danger
+        // W10.4: no estimable health — the warn hue, matching the battery step.
+        BatteryVerdictTier.NEEDS_TEST -> colors.warn
     }
 
     Panel(

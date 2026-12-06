@@ -11,9 +11,11 @@ import com.shabab.rubidium.data.model.ConflictResolution
 import com.shabab.rubidium.data.model.DuplicateGroup
 import com.shabab.rubidium.data.model.FileCategory
 import com.shabab.rubidium.data.model.FileClipboard
+import com.shabab.rubidium.data.model.FileIndexMeta
 import com.shabab.rubidium.data.model.FileNode
 import com.shabab.rubidium.data.model.FileType
 import com.shabab.rubidium.data.model.ResourceState
+import com.shabab.rubidium.data.model.TrashSummary
 import com.shabab.rubidium.data.model.SortDirection
 import com.shabab.rubidium.data.model.StorageBreakdownCategory
 import com.shabab.rubidium.data.model.StorageVolume
@@ -37,7 +39,10 @@ data class PasteProgressState(
     val totalFiles: Int,
     val phaseLabel: String = "",
     val conflictItem: FileNode? = null,
-    val applyToAll: Boolean = false
+    val applyToAll: Boolean = false,
+    /** W8.2 — byte progress of the file currently copying (0 when idle). */
+    val byteDone: Long = 0L,
+    val byteTotal: Long = 0L
 )
 
 sealed interface ReaderTarget {
@@ -48,10 +53,20 @@ sealed interface ReaderTarget {
 sealed interface FilesEvent {
     data class ShowMessage(val message: String) : FilesEvent
     data class ShowUndoTrash(val message: String, val undoToken: String) : FilesEvent
+    /** W8.2 — the screen builds FileProvider URIs and launches the chooser. */
+    data class ShareFiles(val nodes: List<FileNode>) : FilesEvent
+    /** W8.2 — the screen launches ACTION_VIEW with a FileProvider URI. */
+    data class OpenWith(val node: FileNode) : FilesEvent
+    /** W8.2 — the screen navigates to the W7.7 APK inspector with this path. */
+    data class OpenApkInspector(val path: String) : FilesEvent
 }
 
 data class FilesUiState(
     val nodesState: ResourceState<List<FileNode>> = ResourceState.Loading,
+    /** W8.1 — real storage totals + index state; null until the first rebuild. */
+    val indexMeta: FileIndexMeta? = null,
+    /** W8.2 — trash summary for the "Recently deleted" row; null until read. */
+    val trashSummary: TrashSummary? = null,
     val selectedVolume: StorageVolume = StorageVolume.INTERNAL,
     val currentFolderId: String = "root_internal",
     val browserMode: BrowserFilterMode = BrowserFilterMode.DIRECTORY,
@@ -107,6 +122,8 @@ class FilesViewModel(
     val uiState: StateFlow<FilesUiState> = combine(
         fileRepository.observeNodes(),
         fileRepository.observeClipboard(),
+        fileRepository.observeIndexMeta(),
+        fileRepository.observeTrashSummary(),
         selectedVolumeFlow,
         currentFolderIdFlow,
         browserModeFlow,
@@ -131,31 +148,51 @@ class FilesViewModel(
         FilesUiState(
             nodesState = arr[0] as ResourceState<List<FileNode>>,
             clipboard = arr[1] as FileClipboard?,
-            selectedVolume = arr[2] as StorageVolume,
-            currentFolderId = arr[3] as String,
-            browserMode = arr[4] as BrowserFilterMode,
-            searchQuery = arr[5] as String,
-            homeSearchQuery = arr[6] as String,
-            sortField = arr[7] as BrowserSortField,
-            sortDirection = arr[8] as SortDirection,
-            isGridMode = arr[9] as Boolean,
-            selectedIds = arr[10] as Set<String>,
-            pasteProgress = arr[11] as PasteProgressState?,
-            showSortSheet = arr[12] as Boolean,
-            showMoreSheet = arr[13] as Boolean,
-            showDeleteConfirm = arr[14] as Boolean,
-            showCompressDialog = arr[15] as Boolean,
-            showNewFolderDialog = arr[16] as Boolean,
-            renameTarget = arr[17] as FileNode?,
-            detailsNode = arr[18] as FileNode?,
-            readerTarget = arr[19] as ReaderTarget?,
-            recentSearches = arr[20] as List<String>
+            indexMeta = arr[2] as FileIndexMeta?,
+            trashSummary = arr[3] as TrashSummary?,
+            selectedVolume = arr[4] as StorageVolume,
+            currentFolderId = arr[5] as String,
+            browserMode = arr[6] as BrowserFilterMode,
+            searchQuery = arr[7] as String,
+            homeSearchQuery = arr[8] as String,
+            sortField = arr[9] as BrowserSortField,
+            sortDirection = arr[10] as SortDirection,
+            isGridMode = arr[11] as Boolean,
+            selectedIds = arr[12] as Set<String>,
+            pasteProgress = arr[13] as PasteProgressState?,
+            showSortSheet = arr[14] as Boolean,
+            showMoreSheet = arr[15] as Boolean,
+            showDeleteConfirm = arr[16] as Boolean,
+            showCompressDialog = arr[17] as Boolean,
+            showNewFolderDialog = arr[18] as Boolean,
+            renameTarget = arr[19] as FileNode?,
+            detailsNode = arr[20] as FileNode?,
+            readerTarget = arr[21] as ReaderTarget?,
+            recentSearches = arr[22] as List<String>
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = FilesUiState()
     )
+
+    init {
+        // W8.2 — byte progress of the running copy/move/compress feeds the
+        // paste sheet's progress bar; null (idle) clears the byte bar.
+        viewModelScope.launch {
+            fileRepository.observeOperationProgress().collect { progress ->
+                val current = pasteProgressFlow.value ?: return@collect
+                if (progress == null) {
+                    pasteProgressFlow.value = current.copy(byteDone = 0L, byteTotal = 0L)
+                } else {
+                    pasteProgressFlow.value = current.copy(
+                        byteDone = progress.bytesDone,
+                        byteTotal = progress.bytesTotal
+                    )
+                }
+            }
+        }
+    }
 
     fun selectVolume(volume: StorageVolume) {
         selectedVolumeFlow.value = volume
@@ -255,19 +292,41 @@ class FilesViewModel(
             return
         }
         when {
-            node.isTextReadable && node.textContent != null -> {
-                readerTargetFlow.value = ReaderTarget.TextViewer(node)
+            node.isTextReadable -> {
+                // W8.1 — text is loaded on demand: the index only caches
+                // small texts (≤ 64 KB); larger files read here (first 1 MB).
+                if (node.textContent != null) {
+                    readerTargetFlow.value = ReaderTarget.TextViewer(node)
+                } else {
+                    viewModelScope.launch {
+                        val text = fileRepository.readTextContent(node.path)
+                        if (text != null) {
+                            readerTargetFlow.value =
+                                ReaderTarget.TextViewer(node.copy(textContent = text))
+                        } else {
+                            _events.emit(
+                                FilesEvent.ShowMessage("Could not read ${node.name}")
+                            )
+                        }
+                    }
+                }
             }
             node.type == FileType.IMAGE -> {
                 val imgs = siblingImages.ifEmpty { listOf(node) }
                 val idx = imgs.indexOfFirst { it.id == node.id }.coerceAtLeast(0)
                 readerTargetFlow.value = ReaderTarget.ImageViewer(imgs, idx)
             }
-            else -> {
+            node.type == FileType.APK -> {
+                // W8.2 — APKs open the W7.7 inspector with this file.
                 viewModelScope.launch {
-                    _events.emit(
-                        FilesEvent.ShowMessage("Open with… (${node.mimeType})")
-                    )
+                    _events.emit(FilesEvent.OpenApkInspector(node.path))
+                }
+            }
+            else -> {
+                // W8.2 — everything else (PDF, video, audio, …) opens in
+                // the system app via ACTION_VIEW; the screen launches it.
+                viewModelScope.launch {
+                    _events.emit(FilesEvent.OpenWith(node))
                 }
             }
         }
@@ -441,12 +500,22 @@ class FilesViewModel(
     fun shareSelected(allNodes: List<FileNode>) {
         val items = allNodes.filter { it.id in selectedIdsFlow.value }
         if (items.isEmpty()) return
-        val bytes = items.sumOf { it.sizeBytes }
         selectedIdsFlow.value = emptySet()
         viewModelScope.launch {
-            _events.emit(
-                FilesEvent.ShowMessage("Prepared ${items.size} item(s) (${Formatters.formatBytes(bytes)}) to share")
-            )
+            when {
+                // W8.2 — ACTION_SEND cannot carry a folder: zip it first.
+                items.any { it.type == FileType.FOLDER } -> _events.emit(
+                    FilesEvent.ShowMessage(
+                        "Folders can't be shared directly — compress them to a zip first"
+                    )
+                )
+                items.size > MAX_SHARE_FILES -> _events.emit(
+                    FilesEvent.ShowMessage(
+                        "Share is limited to $MAX_SHARE_FILES files at once"
+                    )
+                )
+                else -> _events.emit(FilesEvent.ShareFiles(items))
+            }
         }
     }
 
@@ -520,6 +589,9 @@ class FilesViewModel(
     }
 
     companion object {
+        /** W8.2 — ACTION_SEND_MULTIPLE cap (prompt §7). */
+        const val MAX_SHARE_FILES = 200
+
         fun rootIdFor(volume: StorageVolume): String =
             if (volume == StorageVolume.INTERNAL) "root_internal" else "root_sd"
 
@@ -599,6 +671,40 @@ class FilesViewModel(
             )
             val totalUsed = combined.values.sum()
             return totalUsed to combined
+        }
+
+        /**
+         * W8.1 — real totals: the used total comes from StorageStatsManager
+         * (via [FileIndexMeta]), the per-category bytes from the index.
+         * "Other" absorbs everything the walk could not categorise
+         * (system, /Android, unreadable dirs) — never invented, never
+         * negative. Null meta falls back to the demo breakdown above
+         * (previews / the Fake).
+         */
+        fun storageBreakdown(
+            nodes: List<FileNode>,
+            volume: StorageVolume,
+            meta: FileIndexMeta?
+        ): Pair<Long, Map<StorageBreakdownCategory, Long>> {
+            if (meta == null) return storageBreakdown(nodes, volume)
+            val volFiles = nodes.filter { it.volume == volume && it.type != FileType.FOLDER }
+            val imgBytes = volFiles.filter { it.type == FileType.IMAGE }.sumOf { it.sizeBytes }
+            val vidBytes = volFiles.filter { it.type == FileType.VIDEO }.sumOf { it.sizeBytes }
+            val audBytes = volFiles.filter { it.type == FileType.AUDIO }.sumOf { it.sizeBytes }
+            val docBytes = volFiles.filter { it.type == FileType.DOCUMENT }.sumOf { it.sizeBytes }
+            val appBytes = volFiles.filter { it.type == FileType.APK }.sumOf { it.sizeBytes }
+            val usedBytes = if (volume == StorageVolume.INTERNAL) meta.usedBytes else meta.sdUsedBytes
+            val knownBytes = imgBytes + vidBytes + audBytes + docBytes + appBytes
+            val otherBytes = (usedBytes - knownBytes).coerceAtLeast(0L)
+            val combined = mapOf(
+                StorageBreakdownCategory.IMAGES to imgBytes,
+                StorageBreakdownCategory.VIDEO to vidBytes,
+                StorageBreakdownCategory.AUDIO to audBytes,
+                StorageBreakdownCategory.DOCS to docBytes,
+                StorageBreakdownCategory.APPS to appBytes,
+                StorageBreakdownCategory.OTHER to otherBytes
+            )
+            return usedBytes to combined
         }
 
         fun filterAndSortNodes(

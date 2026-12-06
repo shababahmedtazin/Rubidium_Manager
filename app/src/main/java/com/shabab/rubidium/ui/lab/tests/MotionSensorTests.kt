@@ -9,6 +9,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,7 +39,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,10 +73,13 @@ import com.shabab.rubidium.ui.design.lab.AvailabilityBanner
 import com.shabab.rubidium.ui.design.lab.LabPill
 import com.shabab.rubidium.ui.design.modifiers.rememberInstrumentHaptic
 import com.shabab.rubidium.ui.design.shapes.RubidiumShape
+import com.shabab.rubidium.ui.lab.tests.evaluators.AccelerometerEvaluator
+import com.shabab.rubidium.ui.lab.tests.evaluators.GyroscopeEvaluator
+import com.shabab.rubidium.ui.lab.tests.evaluators.MagnetometerEvaluator
+import com.shabab.rubidium.ui.lab.tests.evaluators.StepCounterEvaluator
+import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -230,6 +233,7 @@ internal fun rememberManagedSensor(
     sensorTypes: List<Int>,
     samplingPeriodUs: Int = SensorManager.SENSOR_DELAY_GAME,
     enabled: Boolean = true,
+    onAccuracyChanged: (Int) -> Unit = {},
     onSensorEvent: (SensorEvent) -> Unit
 ): Sensor? {
     val context = LocalContext.current
@@ -252,7 +256,9 @@ internal fun rememberManagedSensor(
                 if (event != null) onSensorEvent(event)
             }
 
-            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+                onAccuracyChanged(accuracy)
+            }
         }
         fun register() {
             if (!registered) {
@@ -305,9 +311,8 @@ fun TestLiveScope.AccelerometerTest(
     var z by remember { mutableFloatStateOf(0f) }
     var hasReading by remember { mutableStateOf(false) }
 
-    var flatConfirmed by remember { mutableStateOf(false) }
-    var faceDownConfirmed by remember { mutableStateOf(false) }
-    var leftTiltConfirmed by remember { mutableStateOf(false) }
+    // W4.2 — thresholds live in SensorTestConfig; the evaluator judges.
+    val evaluator = remember { AccelerometerEvaluator() }
 
     val sensor = rememberManagedSensor(
         sensorTypes = listOf(Sensor.TYPE_ACCELEROMETER),
@@ -320,18 +325,7 @@ fun TestLiveScope.AccelerometerTest(
         y = vy
         z = vz
         hasReading = true
-        if (!flatConfirmed && abs(vz - 9.8f) <= 0.6f) {
-            flatConfirmed = true
-            triggerHaptic(false)
-        }
-        if (!faceDownConfirmed && abs(vz + 9.8f) <= 0.6f) {
-            faceDownConfirmed = true
-            triggerHaptic(false)
-        }
-        if (!leftTiltConfirmed && abs(abs(vx) - 9.8f) <= 1.0f) {
-            leftTiltConfirmed = true
-            triggerHaptic(false)
-        }
+        evaluator.onEvent(event.values, event.timestamp)
     }
 
     val isSupported = sensorPresentOverride ?: (sensor != null)
@@ -340,17 +334,14 @@ fun TestLiveScope.AccelerometerTest(
         return
     }
 
-    val allDone = flatConfirmed && faceDownConfirmed && leftTiltConfirmed
+    val eval = evaluator.snapshot()
+    val allDone = eval.passed
     LaunchedEffect(allDone) {
         if (allDone) {
             triggerHaptic(true)
             suggestPass(
-                note = "Flat (+9.8), face down (-9.8), and side tilt (±9.8 m/s²) confirmed",
-                measuredValues = mapOf(
-                    "x" to String.format(Locale.US, "%.2f m/s²", x),
-                    "y" to String.format(Locale.US, "%.2f m/s²", y),
-                    "z" to String.format(Locale.US, "%.2f m/s²", z)
-                )
+                note = eval.note,
+                measuredValues = eval.measuredValues
             )
         }
     }
@@ -366,26 +357,14 @@ fun TestLiveScope.AccelerometerTest(
         label = "acc_bubble_y"
     )
 
-    val steps = listOf(
+    val steps = eval.phases.map { phase ->
         SensorChecklistStep(
-            id = "flat",
-            label = "Lie flat face up",
-            detail = "Z near +9.8 m/s² (±0.6)",
-            confirmed = flatConfirmed
-        ),
-        SensorChecklistStep(
-            id = "facedown",
-            label = "Flip face down",
-            detail = "Z near -9.8 m/s² (±0.6)",
-            confirmed = faceDownConfirmed
-        ),
-        SensorChecklistStep(
-            id = "left_tilt",
-            label = "Tilt on the left side",
-            detail = "X near ±9.8 m/s²",
-            confirmed = leftTiltConfirmed
+            id = phase.id,
+            label = phase.label,
+            detail = phase.detail,
+            confirmed = phase.confirmed
         )
-    )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -399,7 +378,7 @@ fun TestLiveScope.AccelerometerTest(
     ) {
         item(key = "acc_instruction") {
             SensorInstructionPanel(
-                instruction = "Hold flat, flip face down, then tilt onto the left edge so each axis verifies 1g."
+                instruction = "Hold flat for a second, flip face down, then tilt onto either side so each position verifies 1g."
             )
         }
 
@@ -510,16 +489,15 @@ fun TestLiveScope.GyroscopeTest(
     var wx by remember { mutableFloatStateOf(0f) }
     var wy by remember { mutableFloatStateOf(0f) }
     var wz by remember { mutableFloatStateOf(0f) }
-    var integratedXDeg by remember { mutableFloatStateOf(0f) }
-    var integratedYDeg by remember { mutableFloatStateOf(0f) }
-    var integratedZDeg by remember { mutableFloatStateOf(0f) }
+    // Signed integrated angles drive the cube visual only; the pass/fail
+    // judgement lives in GyroscopeEvaluator (W4.2).
     var angleXRad by remember { mutableFloatStateOf(0.45f) }
     var angleYRad by remember { mutableFloatStateOf(0.55f) }
     var angleZRad by remember { mutableFloatStateOf(0f) }
     var lastEventNs by remember { mutableLongStateOf(0L) }
-    var stillStartNs by remember { mutableLongStateOf(0L) }
-    var holdStillConfirmed by remember { mutableStateOf(false) }
     var hasReading by remember { mutableStateOf(false) }
+
+    val evaluator = remember { GyroscopeEvaluator() }
 
     val sensor = rememberManagedSensor(
         sensorTypes = listOf(Sensor.TYPE_GYROSCOPE),
@@ -545,24 +523,15 @@ fun TestLiveScope.GyroscopeTest(
         angleYRad += vy * dtSec
         angleZRad += vz * dtSec
 
-        val radToDeg = (180.0 / PI).toFloat()
-        if (abs(vx) > 0.08f) integratedXDeg += abs(vx * dtSec) * radToDeg
-        if (abs(vy) > 0.08f) integratedYDeg += abs(vy * dtSec) * radToDeg
-        if (abs(vz) > 0.08f) integratedZDeg += abs(vz * dtSec) * radToDeg
+        evaluator.onEvent(event.values, tsNs)
+    }
 
-        val driftMag = sqrt(vx * vx + vy * vy + vz * vz)
-        if (driftMag < 0.05f) {
-            if (stillStartNs == 0L) {
-                stillStartNs = if (tsNs > 0L) tsNs else 1L
-            } else {
-                val heldNs = if (tsNs > stillStartNs) tsNs - stillStartNs else 450_000_000L
-                if (heldNs >= 350_000_000L && !holdStillConfirmed) {
-                    holdStillConfirmed = true
-                    triggerHaptic(false)
-                }
-            }
-        } else {
-            stillStartNs = 0L
+    // 30 s timeout heartbeat for the evaluator (events alone cannot time out
+    // when the phone stops moving).
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(250L)
+            evaluator.tick(SystemClock.elapsedRealtimeNanos())
         }
     }
 
@@ -572,51 +541,27 @@ fun TestLiveScope.GyroscopeTest(
         return
     }
 
-    val xDone = integratedXDeg >= 60f
-    val yDone = integratedYDeg >= 60f
-    val zDone = integratedZDeg >= 60f
-    val allDone = xDone && yDone && zDone && holdStillConfirmed
+    val eval = evaluator.snapshot()
+    val allDone = eval.passed
 
-    LaunchedEffect(xDone, yDone, zDone, holdStillConfirmed) {
+    LaunchedEffect(allDone) {
         if (allDone) {
             triggerHaptic(true)
             suggestPass(
-                note = "3-axis rotation ≥ 60° and zero-rate stability confirmed",
-                measuredValues = mapOf(
-                    "xRot" to "${integratedXDeg.roundToInt()}°",
-                    "yRot" to "${integratedYDeg.roundToInt()}°",
-                    "zRot" to "${integratedZDeg.roundToInt()}°"
-                )
+                note = eval.note,
+                measuredValues = eval.measuredValues
             )
         }
     }
 
-    val steps = listOf(
+    val steps = eval.phases.map { phase ->
         SensorChecklistStep(
-            id = "axis_x",
-            label = "Pitch rotation (X ≥ 60°)",
-            detail = "${integratedXDeg.roundToInt()}° / 60° integrated",
-            confirmed = xDone
-        ),
-        SensorChecklistStep(
-            id = "axis_y",
-            label = "Roll rotation (Y ≥ 60°)",
-            detail = "${integratedYDeg.roundToInt()}° / 60° integrated",
-            confirmed = yDone
-        ),
-        SensorChecklistStep(
-            id = "axis_z",
-            label = "Yaw rotation (Z ≥ 60°)",
-            detail = "${integratedZDeg.roundToInt()}° / 60° integrated",
-            confirmed = zDone
-        ),
-        SensorChecklistStep(
-            id = "drift",
-            label = "Hold still (drift < 0.05 rad/s)",
-            detail = String.format(Locale.US, "Current magnitude %.3f rad/s", sqrt(wx * wx + wy * wy + wz * wz)),
-            confirmed = holdStillConfirmed
+            id = phase.id,
+            label = phase.label,
+            detail = phase.detail,
+            confirmed = phase.confirmed
         )
-    )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -630,7 +575,11 @@ fun TestLiveScope.GyroscopeTest(
     ) {
         item(key = "gyro_instruction") {
             SensorInstructionPanel(
-                instruction = "Rotate about 90° around X, Y, and Z axes, then rest the phone still to verify drift."
+                instruction = if (eval.timedOut) {
+                    "Timed out — ${eval.failReason}. Rotate further on each axis, then rest the phone still, or tap Fail."
+                } else {
+                    "Rotate about 90° around X, Y, and Z axes, then rest the phone still to verify drift."
+                }
             )
         }
 
@@ -732,41 +681,18 @@ fun TestLiveScope.MagnetometerTest(
     val motion = RubidiumTheme.motion
     val triggerHaptic = rememberInstrumentHaptic()
 
-    var mx by remember { mutableFloatStateOf(0f) }
-    var my by remember { mutableFloatStateOf(0f) }
-    var mz by remember { mutableFloatStateOf(0f) }
     var hasReading by remember { mutableStateOf(false) }
-    var initialHeadingDeg by remember { mutableStateOf<Float?>(null) }
-    var maxHeadingShiftDeg by remember { mutableFloatStateOf(0f) }
-    var headingChangedConfirmed by remember { mutableStateOf(false) }
+
+    // W4.2 — thresholds in SensorTestConfig; the evaluator judges.
+    val evaluator = remember { MagnetometerEvaluator() }
 
     val sensor = rememberManagedSensor(
         sensorTypes = listOf(Sensor.TYPE_MAGNETIC_FIELD),
-        samplingPeriodUs = SensorManager.SENSOR_DELAY_GAME
+        samplingPeriodUs = SensorManager.SENSOR_DELAY_GAME,
+        onAccuracyChanged = { accuracy -> evaluator.onAccuracyChanged(accuracy) }
     ) { event ->
-        val vx = event.values.getOrElse(0) { 0f }
-        val vy = event.values.getOrElse(1) { 0f }
-        val vz = event.values.getOrElse(2) { 0f }
-        mx = vx
-        my = vy
-        mz = vz
         hasReading = true
-
-        val heading = (((atan2(vy.toDouble(), vx.toDouble()) * 180.0 / PI) + 360.0) % 360.0).toFloat()
-        val baseline = initialHeadingDeg
-        if (baseline == null) {
-            initialHeadingDeg = heading
-        } else {
-            val rawDiff = abs(heading - baseline)
-            val shortestDiff = if (rawDiff > 180f) 360f - rawDiff else rawDiff
-            if (shortestDiff > maxHeadingShiftDeg) {
-                maxHeadingShiftDeg = shortestDiff
-            }
-            if (maxHeadingShiftDeg >= 30f && !headingChangedConfirmed) {
-                headingChangedConfirmed = true
-                triggerHaptic(false)
-            }
-        }
+        evaluator.onEvent(event.values, event.timestamp)
     }
 
     val isSupported = sensorPresentOverride ?: (sensor != null)
@@ -775,20 +701,17 @@ fun TestLiveScope.MagnetometerTest(
         return
     }
 
-    val fieldUt = sqrt(mx * mx + my * my + mz * mz)
-    val fieldInRange = hasReading && fieldUt in 25f..65f
-    val currentHeadingDeg = (((atan2(my.toDouble(), mx.toDouble()) * 180.0 / PI) + 360.0) % 360.0).toFloat()
-    val allDone = fieldInRange && headingChangedConfirmed
+    val eval = evaluator.snapshot()
+    val fieldUt = evaluator.fieldUt
+    val currentHeadingDeg = evaluator.headingDeg
+    val allDone = eval.passed
 
     LaunchedEffect(allDone) {
         if (allDone) {
             triggerHaptic(true)
             suggestPass(
-                note = String.format(Locale.US, "Geomagnetic field %.1f µT & compass rotation confirmed", fieldUt),
-                measuredValues = mapOf(
-                    "field" to String.format(Locale.US, "%.1f µT", fieldUt),
-                    "headingShift" to "${maxHeadingShiftDeg.roundToInt()}°"
-                )
+                note = eval.note,
+                measuredValues = eval.measuredValues
             )
         }
     }
@@ -799,20 +722,14 @@ fun TestLiveScope.MagnetometerTest(
         label = "mag_compass_heading"
     )
 
-    val steps = listOf(
+    val steps = eval.phases.map { phase ->
         SensorChecklistStep(
-            id = "field",
-            label = "Geomagnetic field 25–65 µT",
-            detail = if (hasReading) String.format(Locale.US, "%.1f µT measured", fieldUt) else "Draw a figure 8 to calibrate",
-            confirmed = fieldInRange
-        ),
-        SensorChecklistStep(
-            id = "heading",
-            label = "Heading rotates cleanly",
-            detail = "${maxHeadingShiftDeg.roundToInt()}° shift observed",
-            confirmed = headingChangedConfirmed
+            id = phase.id,
+            label = phase.label,
+            detail = phase.detail,
+            confirmed = phase.confirmed
         )
-    )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -950,9 +867,8 @@ fun TestLiveScope.StepCounterTest(
         }
     }
 
-    var baselineCounter by remember { mutableStateOf<Float?>(null) }
-    var counterDeltaSteps by remember { mutableIntStateOf(0) }
-    var detectorSteps by remember { mutableIntStateOf(0) }
+    // W4.2 — thresholds in SensorTestConfig; the evaluator judges.
+    val evaluator = remember { StepCounterEvaluator() }
 
     val sensor = rememberManagedSensor(
         sensorTypes = listOf(Sensor.TYPE_STEP_COUNTER, Sensor.TYPE_STEP_DETECTOR),
@@ -961,26 +877,24 @@ fun TestLiveScope.StepCounterTest(
     ) { event ->
         when (event.sensor?.type) {
             Sensor.TYPE_STEP_COUNTER -> {
-                val total = event.values.getOrElse(0) { 0f }
-                val base = baselineCounter
-                if (base == null) {
-                    baselineCounter = total
-                } else {
-                    val delta = (total - base).roundToInt().coerceAtLeast(0)
-                    if (delta > counterDeltaSteps) {
-                        counterDeltaSteps = delta
-                    }
-                }
+                evaluator.onCounterEvent(event.values.getOrElse(0) { 0f }, event.timestamp)
             }
             Sensor.TYPE_STEP_DETECTOR -> {
-                val stepVal = event.values.getOrElse(0) { 1f }
-                if (stepVal >= 0.5f) {
-                    detectorSteps += 1
+                if (event.values.getOrElse(0) { 1f } >= 0.5f) {
+                    evaluator.onDetectorEvent(event.timestamp)
                 }
             }
             else -> {
-                detectorSteps += 1
+                evaluator.onDetectorEvent(event.timestamp)
             }
+        }
+    }
+
+    // 60 s timeout heartbeat for the evaluator.
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(250L)
+            evaluator.tick(SystemClock.elapsedRealtimeNanos())
         }
     }
 
@@ -990,15 +904,17 @@ fun TestLiveScope.StepCounterTest(
         return
     }
 
-    val stepsWalked = maxOf(counterDeltaSteps, detectorSteps)
-    val stepsConfirmed = stepsWalked >= 8
+    evaluator.permissionDenied = !permissionGranted
+    val eval = evaluator.snapshot()
+    val stepsWalked = evaluator.stepsWalked
+    val stepsConfirmed = eval.passed
 
     LaunchedEffect(stepsConfirmed) {
         if (stepsConfirmed) {
             triggerHaptic(true)
             suggestPass(
-                note = "$stepsWalked steps detected via hardware pedometer",
-                measuredValues = mapOf("steps" to "$stepsWalked")
+                note = eval.note,
+                measuredValues = eval.measuredValues
             )
         }
     }
@@ -1088,7 +1004,11 @@ fun TestLiveScope.StepCounterTest(
         } else {
             item(key = "step_instruction") {
                 SensorInstructionPanel(
-                    instruction = "Walk 10 steps at a steady pace until the hardware step counter confirms 8 or more steps."
+                    instruction = if (eval.timedOut) {
+                        "Timed out — ${eval.failReason}. Walk 10 steps at a steady pace, or tap Fail."
+                    } else {
+                        "Walk 10 steps at a steady pace until the hardware step counter confirms 8 or more steps."
+                    }
                 )
             }
 
@@ -1118,20 +1038,14 @@ fun TestLiveScope.StepCounterTest(
 
             item(key = "step_checklist") {
                 SensorChecklistPanel(
-                    steps = listOf(
+                    steps = eval.phases.map { phase ->
                         SensorChecklistStep(
-                            id = "perm",
-                            label = "Activity recognition granted",
-                            detail = "Pedometer listener active",
-                            confirmed = permissionGranted
-                        ),
-                        SensorChecklistStep(
-                            id = "walk",
-                            label = "Walk 10 steps",
-                            detail = "$stepsWalked / 8 minimum steps confirmed",
-                            confirmed = stepsConfirmed
+                            id = phase.id,
+                            label = phase.label,
+                            detail = phase.detail,
+                            confirmed = phase.confirmed
                         )
-                    ),
+                    },
                     testTagPrefix = "step"
                 )
             }

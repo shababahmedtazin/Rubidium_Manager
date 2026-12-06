@@ -220,6 +220,8 @@ fun TestLiveScope.ButtonsTest() {
         )
         onDispose {
             runCatching { context.unregisterReceiver(screenReceiver) }
+            // W4.5 acceptance: prove no receiver leak after leaving.
+            android.util.Log.d("ControlsTests", "receivers unregistered (ButtonsTest power)")
         }
     }
 
@@ -229,11 +231,16 @@ fun TestLiveScope.ButtonsTest() {
         keyState.volumeUpDetected,
         keyState.volumeDownDetected
     ) {
-        if (keyState.screenOffDetected && keyState.screenOnAfterOffDetected) {
+        // W4.5 — auto-suggest Pass when both volume keys were seen (spec);
+        // the power off/on sequence is detected and recorded alongside,
+        // not a precondition for the volume-key Pass.
+        if (buttonsSuggestPass(keyState.volumeUpDetected, keyState.volumeDownDetected)) {
             val detected = buildList {
-                add("Power off/on")
-                if (keyState.volumeUpDetected) add("Vol+")
-                if (keyState.volumeDownDetected) add("Vol-")
+                add("Vol+")
+                add("Vol-")
+                if (keyState.screenOffDetected && keyState.screenOnAfterOffDetected) {
+                    add("Power off/on")
+                }
                 if (keyState.mediaPlayPauseDetected) add("Play/Pause")
                 if (keyState.mediaNextDetected) add("Next")
                 if (keyState.mediaPreviousDetected) add("Prev")
@@ -242,10 +249,10 @@ fun TestLiveScope.ButtonsTest() {
             suggestPass(
                 note = "Buttons verified: ${detected.joinToString(", ")}",
                 measuredValues = mapOf(
-                    "screenOff" to "detected",
-                    "screenOn" to "detected",
-                    "volumeUp" to if (keyState.volumeUpDetected) "detected" else "not_pressed",
-                    "volumeDown" to if (keyState.volumeDownDetected) "detected" else "not_pressed"
+                    "screenOff" to if (keyState.screenOffDetected) "detected" else "not_pressed",
+                    "screenOn" to if (keyState.screenOnAfterOffDetected) "detected" else "not_pressed",
+                    "volumeUp" to "detected",
+                    "volumeDown" to "detected"
                 )
             )
         }
@@ -567,11 +574,15 @@ fun TestLiveScope.FingerprintTest(
     var authSucceeded by remember { mutableStateOf(false) }
     var authFailedOrError by remember { mutableStateOf(false) }
     var activeCancellation by remember { mutableStateOf<CancellationSignal?>(null) }
+    // W4.5 — failed-attempt counter: onAuthenticationFailed increments it
+    // and never ends the test; the count is recorded on success.
+    var failedAttempts by remember { mutableIntStateOf(0) }
+    var lockedOut by remember { mutableStateOf(false) }
 
-    val sensorState = when (rawBiometricCode) {
-        BiometricManager.BIOMETRIC_SUCCESS -> BiometricSensorState.READY
-        BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> BiometricSensorState.NONE_ENROLLED
-        else -> BiometricSensorState.NO_SENSOR
+    val sensorState = when (biometricReadiness(rawBiometricCode)) {
+        BiometricReadiness.READY -> BiometricSensorState.READY
+        BiometricReadiness.NONE_ENROLLED -> BiometricSensorState.NONE_ENROLLED
+        BiometricReadiness.NO_SENSOR -> BiometricSensorState.NO_SENSOR
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -598,6 +609,7 @@ fun TestLiveScope.FingerprintTest(
     val launchPrompt: () -> Unit = {
         triggerHaptic(false)
         authFailedOrError = false
+        lockedOut = false
         authStatusText = "Waiting for fingerprint sensor…"
         val signal = CancellationSignal()
         activeCancellation = signal
@@ -629,20 +641,35 @@ fun TestLiveScope.FingerprintTest(
                         authStatusText = "Authenticated cleanly"
                         suggestPass(
                             note = "BiometricPrompt authenticated cleanly",
-                            measuredValues = mapOf("biometricResult" to "succeeded")
+                            measuredValues = mapOf(
+                                "biometricResult" to "succeeded",
+                                "attempts" to "${failedAttempts + 1}",
+                                "failedAttempts" to "$failedAttempts"
+                            )
                         )
                     }
 
                     override fun onAuthenticationFailed() {
+                        // W4.5 — counter, do not end: the user can retry.
+                        failedAttempts += 1
                         authFailedOrError = true
-                        authStatusText = "Fingerprint not recognized — try again"
+                        authStatusText = "Fingerprint not recognized — try again (failed attempts: $failedAttempts)"
                     }
 
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
                         activeCancellation = null
                         authFailedOrError = true
-                        authStatusText = errString?.toString()?.takeIf { it.isNotBlank() }
-                            ?: "Biometric error ($errorCode)"
+                        if (errorCode == BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT ||
+                            errorCode == BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT_PERMANENT
+                        ) {
+                            // W4.5 — locked out: note it and offer Skip
+                            // (the button renders in the READY panel).
+                            lockedOut = true
+                            authStatusText = "Locked out after too many attempts — try again later"
+                        } else {
+                            authStatusText = errString?.toString()?.takeIf { it.isNotBlank() }
+                                ?: "Biometric error ($errorCode)"
+                        }
                     }
                 }
             )
@@ -814,6 +841,17 @@ fun TestLiveScope.FingerprintTest(
                             }
                         }
                         Spacer(Modifier.height(spacing.gap))
+                        // W4.5 — failed-attempt counter (increments on each
+                        // unrecognized touch, never ends the test).
+                        if (failedAttempts > 0) {
+                            Text(
+                                text = "Failed attempts: $failedAttempts",
+                                style = typography.label,
+                                color = colors.muted,
+                                modifier = Modifier.testTag("fingerprint_failed_attempts")
+                            )
+                            Spacer(Modifier.height(spacing.xs))
+                        }
                         InkButton(
                             text = if (authSucceeded) "Authenticate again" else "Authenticate",
                             testTag = "fingerprint_auth_btn",
@@ -822,6 +860,24 @@ fun TestLiveScope.FingerprintTest(
                             onClick = launchPrompt,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        // W4.5 — lockout: note it and let the user Skip.
+                        if (lockedOut) {
+                            Spacer(Modifier.height(spacing.sm))
+                            InkButton(
+                                text = "Skip — locked out",
+                                testTag = "fingerprint_skip_lockout_btn",
+                                variant = InkButtonVariant.QUIET,
+                                onClick = {
+                                    triggerHaptic(false)
+                                    completeTest(
+                                        status = TestStatus.SKIPPED,
+                                        note = "Locked out after too many attempts",
+                                        measuredValues = mapOf("failedAttempts" to "$failedAttempts")
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 }
             }

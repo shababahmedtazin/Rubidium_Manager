@@ -83,7 +83,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.ui.design.Motion
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.ambient.AmbientSpec
