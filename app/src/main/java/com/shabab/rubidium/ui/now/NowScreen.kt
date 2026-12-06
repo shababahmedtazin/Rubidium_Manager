@@ -40,15 +40,21 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.DataStoreTestRepository
 import com.shabab.rubidium.data.DataStoreUsedCheckRepository
-import com.shabab.rubidium.data.FakeResumeRepository
+import com.shabab.rubidium.data.ResumeRepository
+import com.shabab.rubidium.data.FileRepository
+import com.shabab.rubidium.data.HardwareRepository
 import com.shabab.rubidium.data.HomeLayoutConfig
 import com.shabab.rubidium.data.HomeLayoutPrefs
 import com.shabab.rubidium.data.HomeSectionId
 import com.shabab.rubidium.data.HomeUsageSnapshot
 import com.shabab.rubidium.data.HomeUsageStore
+import com.shabab.rubidium.data.SystemRepository
+import com.shabab.rubidium.data.fake.FakeFileRepository
+import com.shabab.rubidium.data.fake.FakeHardwareRepository
+import com.shabab.rubidium.data.fake.FakeSystemRepository
 import com.shabab.rubidium.data.model.HardwareTestSuiteState
 import com.shabab.rubidium.data.model.RubidiumSection
 import com.shabab.rubidium.domain.home.SuggestionInputs
@@ -62,6 +68,8 @@ import com.shabab.rubidium.ui.design.components.timeBasedGreeting
 import com.shabab.rubidium.ui.design.modifiers.controlOutline
 import com.shabab.rubidium.ui.design.modifiers.inkPressable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.isActive
 
 @Composable
 fun NowScreen(
@@ -73,9 +81,15 @@ fun NowScreen(
     modifier: Modifier = Modifier,
     topBarCollapsed: Boolean = false,
     listState: LazyListState = rememberLazyListState(),
-    onShowSnackbar: (String) -> Unit = {}
+    onShowSnackbar: (String) -> Unit = {},
+    hardwareRepository: HardwareRepository = remember { FakeHardwareRepository() },
+    fileRepository: FileRepository = remember { FakeFileRepository() },
+    systemRepository: SystemRepository = remember { FakeSystemRepository() },
+    /** W9.5 — null in previews: no fallback resume entry is shown. */
+    resumeRepository: ResumeRepository? = null
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val samplingRate by viewModel.samplingRate.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -105,7 +119,7 @@ fun NowScreen(
         initialValue = emptySuiteFallback,
         minActiveState = Lifecycle.State.STARTED
     )
-    val fallbackResume by remember { FakeResumeRepository().observeResume() }
+    val fallbackResume by (resumeRepository?.observeResume() ?: flowOf(null))
         .collectAsStateWithLifecycle(initialValue = null)
     val isPowerSectionActive = rememberPowerSectionActive()
 
@@ -126,6 +140,19 @@ fun NowScreen(
     LaunchedEffect(lifecycleOwner, viewModel) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             viewModel.runVitalsPollingLoop()
+        }
+    }
+
+    // W9.5 — suggestion inputs load only while Home is visible (STARTED)
+    // and the screen is on; the loop stops when Home leaves, and the
+    // provider's 2-minute cache makes the re-gather cheap. Never
+    // triggered while the app is in the background.
+    LaunchedEffect(lifecycleOwner, viewModel) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                viewModel.refreshSuggestions()
+                delay(NowViewModel.SUGGESTION_REFRESH_MS)
+            }
         }
     }
 
@@ -172,10 +199,16 @@ fun NowScreen(
 
     val daysSinceCheckup = remember(suiteState.history) {
         val ts = suiteState.history.firstOrNull()?.timestamp
-        if (ts == null) 18
+        if (ts == null) null
         else ((System.currentTimeMillis() - ts) / (24L * 60L * 60L * 1000L)).toInt().coerceAtLeast(0)
     }
-    val suggestionInputs = remember(daysSinceCheckup) {
+    // W9.5 — real inputs from the provider when one is wired (the
+    // container); the fake defaults (with the real checkup age) only
+    // survive in previews, where no provider is supplied. A null
+    // checkup age now means "never checked" instead of the old
+    // invented 18 days — the rules fire the overdue suggestion for it.
+    val realSuggestionInputs by viewModel.suggestionInputs.collectAsStateWithLifecycle()
+    val suggestionInputs = realSuggestionInputs ?: remember(daysSinceCheckup) {
         SuggestionInputs.fakeDefault().copy(daysSinceLastCheckup = daysSinceCheckup)
     }
 
@@ -276,7 +309,11 @@ fun NowScreen(
                             HomeAtAGlanceSection(
                                 visibleTiles = visibleGlanceTiles,
                                 onNavigateTool = onNavigateTool,
-                                onCustomize = { showEditHomeSheet = true }
+                                onCustomize = { showEditHomeSheet = true },
+                                hardwareRepository = hardwareRepository,
+                                fileRepository = fileRepository,
+                                systemRepository = systemRepository,
+                                samplingRate = samplingRate
                             )
                         }
 
@@ -304,13 +341,17 @@ fun NowScreen(
                                 onNavigateTool = onNavigateTool,
                                 usageStore = usageStore,
                                 testRepository = testRepository,
-                                usedCheckRepository = usedCheckRepository
+                                usedCheckRepository = usedCheckRepository,
+                                resumeRepository = resumeRepository
                             )
                         }
 
                         HomeSectionId.POWER -> if (isPowerSectionActive) {
                             item(key = "home_section_power") {
-                                PowerSection(onShowSnackbar = onShowSnackbar)
+                                PowerSection(
+                                    onShowSnackbar = onShowSnackbar,
+                                    onOpenPowerTool = onNavigateTool
+                                )
                             }
                         }
                     }

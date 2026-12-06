@@ -10,6 +10,7 @@ import com.shabab.rubidium.data.UtilityRepository
 import com.shabab.rubidium.data.WifiAnalyzerSnapshot
 import com.shabab.rubidium.data.WifiBandFilter
 import com.shabab.rubidium.data.WifiChannelBar
+import com.shabab.rubidium.data.defaultPingHostEntries
 import com.shabab.rubidium.data.model.InstrumentPreferences
 import com.shabab.rubidium.data.model.LabAvailability
 import com.shabab.rubidium.data.model.ResourceState
@@ -33,43 +34,19 @@ class FakeUtilityRepository(
     private val httpPingExecutor: suspend (String) -> Pair<Int?, String> = ::defaultHttpPing
 ) : UtilityRepository {
 
-    private val comparisonsFlow = MutableStateFlow(
-        listOf(
-            ChargerReadingRecord(
-                id = "chg_45w",
-                name = "45W brick + USB-C cable",
-                peakWatts = 38.4f,
-                avgWatts = 34.1f,
-                voltageV = 9.02f,
-                currentMa = 4257,
-                chargerType = "AC",
-                verdict = ChargerVerdict.FAST,
-                timestampMillis = 1_760_000_000_000L
-            ),
-            ChargerReadingRecord(
-                id = "chg_20w",
-                name = "20W travel cube + braided cable",
-                peakWatts = 18.6f,
-                avgWatts = 16.9f,
-                voltageV = 8.95f,
-                currentMa = 2078,
-                chargerType = "AC",
-                verdict = ChargerVerdict.FAST,
-                timestampMillis = 1_759_900_000_000L
-            ),
-            ChargerReadingRecord(
-                id = "chg_laptop_usb",
-                name = "Laptop USB-A port",
-                peakWatts = 4.4f,
-                avgWatts = 4.1f,
-                voltageV = 4.96f,
-                currentMa = 887,
-                chargerType = "USB",
-                verdict = ChargerVerdict.SLOW,
-                timestampMillis = 1_759_800_000_000L
-            )
-        ).sortedByDescending { it.peakWatts }
-    )
+    // W9.5 — starts EMPTY. Until this slice this flow was seeded with
+    // three hardcoded records ("45W brick + USB-C cable" 38.4 W,
+    // "20W travel cube" 18.6 W, "Laptop USB-A port" 4.4 W) that the
+    // Charger Tester screen showed as the user's own saved readings —
+    // invented data, reachable in production because
+    // RealUtilityRepository delegates observeChargerComparisons here
+    // and the used-check charger dialog uses this fake directly. Only
+    // readings the user actually saves appear now (the screen already
+    // has its "No saved charger readings" empty state). Saves are
+    // still in-memory only — real persistence is a W5 gap, see
+    // docs/remaining-fakes.md.
+    private val comparisonsFlow =
+        MutableStateFlow<List<ChargerReadingRecord>>(emptyList())
 
     private val pingHostsFlow = MutableStateFlow(defaultPingHosts())
     private val speedTestFlow = MutableStateFlow(SpeedTestSnapshot())
@@ -263,7 +240,14 @@ class FakeUtilityRepository(
                 latencyMs = latencyMs,
                 reachabilityOk = latencyMs != null,
                 statusNote = note,
-                isChecking = false
+                isChecking = false,
+                // W6.6 — one HTTP sample: min = avg = max = the sample,
+                // no jitter measurable, loss is 0 or 100.
+                minMs = latencyMs,
+                avgMs = latencyMs,
+                maxMs = latencyMs,
+                jitterMs = if (latencyMs != null) 0 else null,
+                lossPct = if (latencyMs != null) 0 else 100
             )
         }
         pingHostsFlow.value = updated
@@ -325,23 +309,7 @@ class FakeUtilityRepository(
     }
 
     companion object {
-        private fun defaultPingHosts(): List<PingHostEntry> = listOf(
-            PingHostEntry(
-                id = "host_gstatic",
-                label = "Google Connectivity",
-                hostUrl = "https://connectivitycheck.gstatic.com/generate_204"
-            ),
-            PingHostEntry(
-                id = "host_cloudflare",
-                label = "Cloudflare DNS",
-                hostUrl = "https://1.1.1.1/cdn-cgi/trace"
-            ),
-            PingHostEntry(
-                id = "host_android",
-                label = "Android Developers",
-                hostUrl = "https://developer.android.com/"
-            )
-        )
+        private fun defaultPingHosts(): List<PingHostEntry> = defaultPingHostEntries()
 
         fun defaultHttpPing(hostUrl: String): Pair<Int?, String> {
             return runCatching {

@@ -30,7 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.model.ResourceState
 import com.shabab.rubidium.data.model.SensorReading
 import com.shabab.rubidium.data.model.SensorTestStatus

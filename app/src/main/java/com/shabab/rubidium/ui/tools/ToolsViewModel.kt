@@ -35,9 +35,13 @@ import com.shabab.rubidium.domain.tools.ToolRegistryStatusContext
 import com.shabab.rubidium.ui.design.shapes.RubidiumShape
 import com.shabab.rubidium.ui.files.FilesViewModel
 import java.util.Locale
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -101,8 +105,21 @@ class ToolsViewModel(
         Triple(prefs.recentToolIds, chargers.firstOrNull(), pings.firstOrNull { it.latencyMs != null })
     }
 
+    // W10.6 — the Settings monitoring interval drives the Tools system
+    // stream too (was hardcoded 1 s). RubidiumApp pushes
+    // preferences.monitoringRate in via setSamplingRate, like Now/Perf.
+    private val samplingRateFlow = MutableStateFlow(SamplingRate.S_1)
+    val samplingRate: StateFlow<SamplingRate> = samplingRateFlow.asStateFlow()
+
+    fun setSamplingRate(rate: SamplingRate) {
+        samplingRateFlow.value = rate
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     private val baseStateFlow = combine(
-        systemRepository.observeSystem(SamplingRate.S_1, isPaused = false),
+        samplingRateFlow.flatMapLatest { rate ->
+            systemRepository.observeSystem(rate, isPaused = false)
+        },
         cleanRepository.observeCategories(),
         fileRepository.observeNodes(),
         screenshotRepository.observeScreenshots(),

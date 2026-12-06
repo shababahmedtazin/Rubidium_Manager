@@ -100,6 +100,29 @@ internal fun readThermalZoneTempC(): Float? {
     return null
 }
 
+/**
+ * W3.5 stress-test sampling: average CPU frequency as a percentage of the
+ * per-core maximum (scaling_cur_freq / scaling_max_freq, averaged over all
+ * readable cores). Null when cpufreq sysfs is unreadable (SELinux masks it
+ * on some phones) — the caller then shows "—" instead of inventing a value.
+ */
+internal fun readCpuFreqLoadPercent(): Float? {
+    var totalPct = 0f
+    var count = 0
+    for (cpuIdx in 0 until 16) {
+        val cur = File("/sys/devices/system/cpu/cpu$cpuIdx/cpufreq/scaling_cur_freq")
+        val max = File("/sys/devices/system/cpu/cpu$cpuIdx/cpufreq/scaling_max_freq")
+        if (!cur.exists() || !max.exists()) continue
+        val curKhz = runCatching { cur.readText().trim().toLong() }.getOrNull() ?: continue
+        val maxKhz = runCatching { max.readText().trim().toLong() }.getOrNull() ?: continue
+        if (curKhz > 0L && maxKhz > 0L) {
+            totalPct += (curKhz.toFloat() / maxKhz.toFloat()) * 100f
+            count += 1
+        }
+    }
+    return if (count > 0) (totalPct / count).coerceIn(0f, 100f) else null
+}
+
 internal fun readPerformanceSafetySnapshot(
     context: Context,
     trimMemoryTriggered: Boolean,
@@ -187,7 +210,10 @@ internal fun rememberPerformanceSafetyMonitor(
         val memCallback = object : ComponentCallbacks2 {
             @Suppress("DEPRECATION")
             override fun onTrimMemory(level: Int) {
-                if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+                // W3.5: abort at RUNNING_CRITICAL, not RUNNING_LOW — the RAM
+                // test itself allocates heavily and would trip the lower
+                // threshold on its own.
+                if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
                     trimTriggered = true
                 }
             }
@@ -350,14 +376,32 @@ internal fun PerformanceRelativeNotePanel(
             SignalDot(color = colors.hardwareHue)
             Text(
                 text = if (extraNote.isNullOrBlank()) {
-                    "Scores and timings are relative to this app only."
+                    "Scores and timings are relative to this app only; not comparable to other benchmarks."
                 } else {
-                    "$extraNote Scores and timings are relative to this app only."
+                    "$extraNote Scores and timings are relative to this app only; not comparable to other benchmarks."
                 },
                 style = typography.label,
                 color = colors.muted,
                 modifier = Modifier.weight(1f)
             )
         }
+    }
+}
+
+/**
+ * W3.5 kill switch: when the app goes to the background mid-test, abort the
+ * run (the benchmark numbers are meaningless if the run was throttled or
+ * frozen in the background, and a runaway test must not keep burning power
+ * unseen). The stress test is EXEMPT per the prompt — its keep-screen-on
+ * keeps it in the foreground, and it is the one long run the user watches.
+ */
+@Composable
+internal fun PerformanceBackgroundAbortEffect(
+    enabled: Boolean,
+    onBackground: () -> Unit
+) {
+    if (!enabled) return
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+        onBackground()
     }
 }

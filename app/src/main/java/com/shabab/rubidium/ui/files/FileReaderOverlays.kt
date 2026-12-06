@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,7 +46,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import com.shabab.rubidium.data.model.FileNode
@@ -292,10 +295,14 @@ fun ImageFileViewerOverlay(
                     .transformable(state = transformState, canPan = { scale > 1.02f }),
                 contentAlignment = Alignment.Center
             ) {
+                val density = LocalDensity.current
                 val targetHeight = minOf(sizes.viewerImageHeight, maxHeight)
-                ProceduralMediaThumb(
-                    seed = img.thumbnailSeed,
-                    type = img.type,
+                val targetWidthPx = with(density) { maxWidth.roundToPx() }
+                val targetHeightPx = with(density) { targetHeight.roundToPx() }
+                DecodedImage(
+                    node = img,
+                    maxWidthPx = targetWidthPx,
+                    maxHeightPx = targetHeightPx,
                     cornerRadius = radii.panel,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -340,3 +347,54 @@ fun ImageFileViewerOverlay(
         }
     }
 }
+
+/**
+ * W8.2 — decodes the real image from disk with ImageDecoder,
+ * downsampled to the displayed size (never larger than the screen, so
+ * a 100 MP photo does not blow the memory budget). EXIF orientation is
+ * applied by the decoder. A file that cannot be decoded (corrupt or
+ * an unsupported format) falls back to the procedural seed art so the
+ * page never goes blank; the footer still shows its path and size.
+ */
+@Composable
+private fun DecodedImage(
+    node: FileNode,
+    maxWidthPx: Int,
+    maxHeightPx: Int,
+    cornerRadius: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier
+) {
+    var bitmap by remember(node.path) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(node.path, maxWidthPx, maxHeightPx) {
+        bitmap = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            decodeImageDownsampled(node.path, maxWidthPx, maxHeightPx)
+        }
+    }
+    val bmp = bitmap
+    if (bmp != null) {
+        androidx.compose.foundation.Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = node.name,
+            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+            modifier = modifier.clip(RoundedCornerShape(cornerRadius))
+        )
+    } else {
+        ProceduralMediaThumb(
+            seed = node.thumbnailSeed,
+            type = node.type,
+            cornerRadius = cornerRadius,
+            modifier = modifier
+        )
+    }
+}
+
+private fun decodeImageDownsampled(path: String, maxWidthPx: Int, maxHeightPx: Int): android.graphics.Bitmap? =
+    runCatching {
+        val source = android.graphics.ImageDecoder.createSource(java.io.File(path))
+        android.graphics.ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            // Fit inside the displayed box, never upscale past the source.
+            val targetWidth = minOf(info.size.width, maxWidthPx.coerceAtLeast(1))
+            val targetHeight = minOf(info.size.height, maxHeightPx.coerceAtLeast(1))
+            decoder.setTargetSize(targetWidth, targetHeight)
+        }
+    }.getOrNull()

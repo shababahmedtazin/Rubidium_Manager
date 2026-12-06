@@ -94,7 +94,12 @@ fun MostUsedSection(
     val spacing = RubidiumTheme.spacing
     val typography = RubidiumTheme.typography
 
-    val showingStarters = !snapshot.hasUsageData && snapshot.pinnedToolIds.isEmpty()
+    // W9.5 — starter picks stay until STARTER_PICK_MIN_OPENS opens are
+    // recorded in the 30-day window, even if the user already opened a
+    // tool once or twice. The welcome card above still keys off
+    // hasUsageData (any usage at all).
+    val showingStarters =
+        snapshot.totalOpens < HomeUsageStore.STARTER_PICK_MIN_OPENS && snapshot.pinnedToolIds.isEmpty()
 
     val tiles = remember(snapshot) {
         buildMostUsedTiles(snapshot)
@@ -164,7 +169,9 @@ fun MostUsedSection(
                             MostUsedCompactTile(
                                 tile = tile,
                                 onClick = {
-                                    ToolRegistry.recordOpen(tile.entry.id)
+                                    // W9.5 — no recordOpen here:
+                                    // RubidiumApp.navigateTool is the
+                                    // single central recording point.
                                     onNavigateTool(tile.entry.id)
                                 },
                                 onLongClick = { onEditHome?.invoke() ?: run { showEditSheet = true } },
@@ -341,7 +348,7 @@ private fun MostUsedEditSheet(
 }
 
 private fun buildMostUsedTiles(snapshot: HomeUsageSnapshot): List<MostUsedTileUi> {
-    if (!snapshot.hasUsageData && snapshot.pinnedToolIds.isEmpty()) {
+    if (snapshot.totalOpens < HomeUsageStore.STARTER_PICK_MIN_OPENS && snapshot.pinnedToolIds.isEmpty()) {
         val picks = snapshot.starterPicks.ifEmpty { HomeUsageStore.DEFAULT_STARTER_PICKS }
         return picks.mapNotNull { pick ->
             val entry = ToolRegistry.byId(pick.toolId) ?: return@mapNotNull null

@@ -14,7 +14,21 @@ data class ReferencePhoneSpec(
     val batteryCapacityMah: Int,
     val cameraCount: Int,
     val hasNfc: Boolean,
-    val has5g: Boolean
+    val has5g: Boolean,
+    /**
+     * W10.4 — verification honesty. `verified` is true ONLY when the
+     * entry was checked against a real source (GSMArena / PhoneArena)
+     * — an unverified entry is never presented as a real reference,
+     * and the spec check never matches against one. The RB-2026 fake
+     * entry was deleted from the asset, not marked unverified, so no
+     * invented reference can be selected at all.
+     */
+    val verified: Boolean = false,
+    /** Where the values were checked, e.g. "GSMArena / PhoneArena (checked 2026-12-06)". */
+    val verifiedSource: String = "",
+    /** Release year, for the condition-report age fallback. */
+    val releaseYear: Int? = null,
+    val ipRating: String? = null
 )
 
 enum class SpecCheckLed(val label: String) {
@@ -63,17 +77,21 @@ data class BatteryDailyLogEntry(
     val startLevelPct: Int,
     val endLevelPct: Int,
     val chargeSessions: Int,
-    val cyclesAdded: Float,
-    val minTempC: Float,
-    val maxTempC: Float,
-    val estimatedCapacityMah: Int
+    /** Null when the phone does not report a cycle count — never a guessed 0. */
+    val cyclesAdded: Float?,
+    val minTempC: Float?,
+    val maxTempC: Float?,
+    /** Null until ≥ 2 valid charge sessions (W9.3 estimator). */
+    val estimatedCapacityMah: Int?
 )
 
 data class BatteryLogState(
     val dailySnapshotEnabled: Boolean = true,
-    val lastSnapshotLabel: String = "Today · 09:00",
-    val designCapacityMah: Int = 5000,
-    val currentEstimatedCapacityMah: Int = 4790,
+    val lastSnapshotLabel: String = "No snapshots yet",
+    /** Null until a design capacity is known (spec sheet or user-entered). */
+    val designCapacityMah: Int? = null,
+    /** Null until the W9.3 estimator has ≥ 2 valid charge sessions. */
+    val currentEstimatedCapacityMah: Int? = null,
     val trend30dMah: List<Float>,
     val entries: List<BatteryDailyLogEntry>
 )
@@ -111,7 +129,31 @@ data class DataUsageSnapshot(
     val cycleUsedPercent: Int = 0,
     val cycleDaysRemaining: Int = 12,
     val alert80Triggered: Boolean = false,
-    val alert100Triggered: Boolean = false
+    val alert100Triggered: Boolean = false,
+    /**
+     * W9.4 — true when Android hides the mobile totals on this phone
+     * (the null-subscriber query is empty with a SIM active and the
+     * real subscriber id is unreadable). [mobileTotalMb],
+     * [cycleMobileUsedMb], [dailyBudgetMb] and [cycleUsedPercent] are
+     * then 0 and must be shown as unknown, never as real zeros.
+     */
+    val mobileLimited: Boolean = false,
+    /**
+     * W9.4 — days elapsed in the current billing cycle, today
+     * included; the per-app ranking takes this many trailing days of
+     * the W7.3 30-day series for the CYCLE period. Default 19 is the
+     * fake's historic approximation (its CYCLE ranking used
+     * `takeLast(19)`); the real repository always sets the real value.
+     */
+    val cycleDaysElapsed: Int = 19,
+    /**
+     * W9.4 — day of the month today (days elapsed in the calendar
+     * month); the per-app ranking takes this many trailing days for
+     * the MONTH period. Default 30 is the fake's historic behaviour
+     * (its MONTH ranking summed the whole 30-day series); the real
+     * repository always sets the real value.
+     */
+    val monthDaysElapsed: Int = 30
 )
 
 enum class ConditionWizardStep(val stepNumber: Int, val title: String) {
@@ -151,12 +193,14 @@ enum class ConditionGrade(
     val summary: String,
     val minScore: Int,
     val multiplierLow: Float,
-    val multiplierHigh: Float
+    val multiplierHigh: Float,
+    /** W10.4 single resale multiplier (replaces the low/high range). */
+    val resaleMultiplier: Float
 ) {
-    A_PLUS("A+", "Mint condition with strong battery and clean checks", 92, 0.86f, 0.94f),
-    A("A", "Clean daily wear with solid hardware health", 80, 0.75f, 0.84f),
-    B("B", "Noticeable wear or worn battery affects value", 62, 0.58f, 0.70f),
-    C("C", "Significant physical wear, repairs, or test faults", 0, 0.36f, 0.50f)
+    A_PLUS("A+", "Mint condition with strong battery and clean checks", 92, 0.86f, 0.94f, 1.0f),
+    A("A", "Clean daily wear with solid hardware health", 80, 0.75f, 0.84f, 0.92f),
+    B("B", "Noticeable wear or worn battery affects value", 62, 0.58f, 0.70f, 0.80f),
+    C("C", "Significant physical wear, repairs, or test faults", 0, 0.36f, 0.50f, 0.62f)
 }
 
 enum class ConditionExportFormat(val label: String, val extension: String, val mimeType: String) {
@@ -172,7 +216,8 @@ data class ConditionQuestionsInput(
     val hasBox: Boolean = true,
     val hasCharger: Boolean = true,
     val warrantyMonthsLeft: Int = 6,
-    val purchaseDateIso: String = "2025-03-15",
+    /** Empty = not entered; a purchase date is never invented (W10.4). */
+    val purchaseDateIso: String = "",
     val originalPriceInput: String = "",
     val currency: ResaleCurrency = ResaleCurrency.USD
 )
@@ -196,8 +241,9 @@ data class ConditionOverviewSummary(
     val testsFailedCount: Int,
     val testsTotalCount: Int,
     val failedTestTitles: List<String>,
-    val batteryHealthPercent: Int,
-    val batteryCycles: Int,
+    /** Null when health is not estimable yet — never a guessed number. */
+    val batteryHealthPercent: Int?,
+    val batteryCycles: Int?,
     val specVerdictLabel: String,
     val specDifferencesCount: Int,
     val hasReferenceSpec: Boolean

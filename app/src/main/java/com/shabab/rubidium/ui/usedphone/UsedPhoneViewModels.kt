@@ -39,6 +39,10 @@ class SpecCheckViewModel(
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
+    /** W10.4 — prefilled "Report model" text (model code + detected values, no IMEI). */
+    private val _shareEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val shareEvents: SharedFlow<String> = _shareEvents.asSharedFlow()
+
     val uiState: StateFlow<ResourceState<SpecCheckSnapshot>> = repository.observeSpecCheck()
         .stateIn(
             scope = viewModelScope,
@@ -61,8 +65,10 @@ class SpecCheckViewModel(
     fun reportUnknownModel(modelCode: String) {
         viewModelScope.launch {
             val result = repository.reportUnknownModel(modelCode)
-            result.onSuccess { msg -> _events.emit(msg) }
-                .onFailure { _events.emit("Unable to report model") }
+            result.onSuccess { text ->
+                _shareEvents.emit(text)
+                _events.emit("Report prepared — share to send it")
+            }.onFailure { _events.emit("Unable to report model") }
         }
     }
 
@@ -107,7 +113,9 @@ class BatteryLogViewModel(
         viewModelScope.launch {
             repository.captureDailySnapshot()
                 .onSuccess { entry ->
-                    _events.emit("Logged ${entry.dateLabel} snapshot · ${entry.estimatedCapacityMah} mAh (Estimated)")
+                    val capacityText = entry.estimatedCapacityMah
+                        ?.let { " · $it mAh (Estimated)" }.orEmpty()
+                    _events.emit("Logged ${entry.dateLabel} snapshot$capacityText")
                 }
                 .onFailure {
                     _events.emit("Unable to log daily snapshot")
@@ -165,7 +173,7 @@ class DataUsageViewModel(
         val snapshot = (usageRes as? ResourceState.Success)?.data
         val apps = (appsRes as? ResourceState.Success)?.data.orEmpty()
         val ranked = if (snapshot != null && apps.isNotEmpty()) {
-            computeAppRanking(apps, snapshot.period, network)
+            computeAppRanking(apps, snapshot, network)
         } else {
             emptyList()
         }
@@ -261,22 +269,30 @@ class DataUsageViewModel(
 
     private fun computeAppRanking(
         apps: List<AppRecord>,
-        period: DataUsagePeriod,
+        snapshot: DataUsageSnapshot,
         network: UsageNetworkFilter
     ): List<DataUsageAppRank> {
+        // W9.4 — the W7.3 per-app series covers the last 30 days, so the
+        // CYCLE / MONTH windows take only the days actually elapsed in
+        // the cycle / month (the old code used the fake's hardcoded
+        // takeLast(19) for CYCLE and summed the whole 30-day series for
+        // MONTH, overstating a young month). The series itself caps the
+        // window at 30 days: a cycle that started 31 days ago loses its
+        // oldest day (see docs/blockers.md, W9.4).
+        val period = snapshot.period
         val scored = apps.map { app ->
             val mb = when (network) {
                 UsageNetworkFilter.WIFI -> when (period) {
                     DataUsagePeriod.TODAY -> app.wifiMbToday
                     DataUsagePeriod.DAYS_7 -> app.wifi30dMb.takeLast(7).sum()
-                    DataUsagePeriod.MONTH -> app.wifi30dMb.sum()
-                    DataUsagePeriod.CYCLE -> app.wifi30dMb.takeLast(19).sum()
+                    DataUsagePeriod.MONTH -> app.wifi30dMb.takeLast(snapshot.monthDaysElapsed.coerceIn(1, 30)).sum()
+                    DataUsagePeriod.CYCLE -> app.wifi30dMb.takeLast(snapshot.cycleDaysElapsed.coerceIn(1, 30)).sum()
                 }
                 UsageNetworkFilter.MOBILE -> when (period) {
                     DataUsagePeriod.TODAY -> app.mobileMbToday
                     DataUsagePeriod.DAYS_7 -> app.mobile30dMb.takeLast(7).sum()
-                    DataUsagePeriod.MONTH -> app.mobile30dMb.sum()
-                    DataUsagePeriod.CYCLE -> app.mobile30dMb.takeLast(19).sum()
+                    DataUsagePeriod.MONTH -> app.mobile30dMb.takeLast(snapshot.monthDaysElapsed.coerceIn(1, 30)).sum()
+                    DataUsagePeriod.CYCLE -> app.mobile30dMb.takeLast(snapshot.cycleDaysElapsed.coerceIn(1, 30)).sum()
                 }
             }
             app to mb

@@ -36,7 +36,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.model.BrowserSortField
 import com.shabab.rubidium.data.model.SortDirection
 import com.shabab.rubidium.domain.Formatters

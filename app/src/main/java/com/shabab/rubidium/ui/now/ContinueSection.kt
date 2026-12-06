@@ -34,7 +34,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shabab.rubidium.data.DataStoreTestRepository
 import com.shabab.rubidium.data.DataStoreUsedCheckRepository
-import com.shabab.rubidium.data.FakeResumeRepository
 import com.shabab.rubidium.data.HomeUsageSnapshot
 import com.shabab.rubidium.data.HomeUsageStore
 import com.shabab.rubidium.data.ResumeEntry
@@ -53,6 +52,7 @@ import com.shabab.rubidium.ui.design.components.SectionHeader
 import com.shabab.rubidium.ui.design.components.SegBar
 import com.shabab.rubidium.ui.design.components.ShapeTile
 import com.shabab.rubidium.ui.design.shapes.RubidiumShape
+import kotlinx.coroutines.flow.flowOf
 
 private const val MAX_CONTINUE_CARDS = 6
 private val CONTINUE_CARD_WIDTH = 228.dp
@@ -85,7 +85,14 @@ fun ContinueSection(
     val store = usageStore ?: remember(appContext) { HomeUsageStore.get(appContext) }
     val testsRepo = testRepository ?: remember(appContext) { DataStoreTestRepository(appContext) }
     val usedRepo = usedCheckRepository ?: remember(appContext) { DataStoreUsedCheckRepository(appContext) }
-    val resumeRepo = resumeRepository ?: remember { FakeResumeRepository() }
+    // W9.5 — null means no resume source (previews): the custom-resume
+    // card is simply absent. The old FakeResumeRepository always
+    // emitted null and is deleted.
+    val resumeEntry by (resumeRepository?.observeResume() ?: flowOf(null))
+        .collectAsStateWithLifecycle(
+            initialValue = null,
+            minActiveState = Lifecycle.State.STARTED
+        )
 
     LaunchedEffect(store) {
         ToolRegistry.attachUsageStore(store)
@@ -105,11 +112,6 @@ fun ContinueSection(
     )
 
     val usedCheckSummary by usedRepo.observeResumeSummary().collectAsStateWithLifecycle(
-        initialValue = null,
-        minActiveState = Lifecycle.State.STARTED
-    )
-
-    val resumeEntry by resumeRepo.observeResume().collectAsStateWithLifecycle(
         initialValue = null,
         minActiveState = Lifecycle.State.STARTED
     )
@@ -159,10 +161,9 @@ fun ContinueSection(
                     ContinueCard(
                         card = card,
                         onClick = {
-                            val recordTarget = card.toolId ?: ToolRegistry.normalizeId(card.route)
-                            if (ToolRegistry.byId(recordTarget) != null) {
-                                ToolRegistry.recordOpen(recordTarget)
-                            }
+                            // W9.5 — no recordOpen here:
+                            // RubidiumApp.navigateTool is the single
+                            // central recording point.
                             onNavigateTool(card.route)
                         }
                     )

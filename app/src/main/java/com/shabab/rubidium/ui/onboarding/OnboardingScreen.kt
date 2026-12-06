@@ -1,6 +1,8 @@
 package com.shabab.rubidium.ui.onboarding
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
@@ -36,8 +39,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import com.shabab.rubidium.data.model.AppPermissionKind
+import android.content.Intent
+import com.shabab.rubidium.data.PermissionGrantAction
+import com.shabab.rubidium.data.PermissionRowState
 import com.shabab.rubidium.data.model.AppearanceMode
 import com.shabab.rubidium.data.model.InstrumentPreferences
 import com.shabab.rubidium.domain.normalizeUserName
@@ -53,12 +59,16 @@ fun OnboardingScreen(
     preferences: InstrumentPreferences,
     onSelectPack: (String) -> Unit,
     onSelectAppearanceMode: (AppearanceMode) -> Unit,
-    onTogglePermission: (AppPermissionKind, Boolean) -> Unit,
-    onGrantAllPermissions: () -> Unit,
-    onFinish: () -> Unit,
     modifier: Modifier = Modifier,
     onSaveUserName: (String) -> Unit = {},
-    onRequestPermissionRationale: ((String) -> Unit)? = null
+    onRequestPermissionRationale: ((String) -> Unit)? = null,
+    // W10.6 — the primer shows the same live permission rows as the
+    // Settings center and never requests anything on its own at app
+    // start: every grant happens only on the user's tap of a row.
+    permissionRows: List<PermissionRowState> = emptyList(),
+    onRefreshPermissions: () -> Unit = {},
+    grantIntent: (PermissionGrantAction) -> Intent? = { null },
+    onFinish: () -> Unit = {}
 ) {
     val colors = RubidiumTheme.colors
     val spacing = RubidiumTheme.spacing
@@ -70,8 +80,40 @@ fun OnboardingScreen(
     val pageCount = 4
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { pageCount })
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var nameDraft by rememberSaveable(preferences.userName) { mutableStateOf(preferences.userName) }
     val normalizedName = normalizeUserName(nameDraft)
+
+    // W10.6 — refresh the live rows when the primer opens; nothing is
+    // requested here — grants happen only from a row tap below.
+    LaunchedEffect(Unit) { onRefreshPermissions() }
+
+    val runtimeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { onRefreshPermissions() }
+
+    val handleGrantRow: (PermissionRowState) -> Unit = { row ->
+        when (val action = row.grantAction) {
+            is PermissionGrantAction.RuntimeRequest ->
+                runtimeLauncher.launch(action.permissions.toTypedArray())
+            is PermissionGrantAction.SpecialSettings -> {
+                if (onRequestPermissionRationale != null) {
+                    onRequestPermissionRationale(action.kind.name)
+                } else {
+                    grantIntent(action)?.let { context.startActivity(it) }
+                }
+            }
+            else -> grantIntent(action)?.let { context.startActivity(it) }
+        }
+    }
+    val handleGrantAll: () -> Unit = {
+        val runtime = permissionRows
+            .filter { !it.granted }
+            .mapNotNull { (it.grantAction as? PermissionGrantAction.RuntimeRequest)?.permissions }
+            .flatten()
+        if (runtime.isNotEmpty()) runtimeLauncher.launch(runtime.toTypedArray())
+        onRefreshPermissions()
+    }
 
     BackHandler(enabled = pagerState.currentPage > 0) {
         scope.launch {
@@ -171,20 +213,9 @@ fun OnboardingScreen(
                     )
                     2 -> PermissionsOnboardingPage(
                         preferences = preferences,
-                        onTogglePermission = { kind, currentlyGranted ->
-                            if (!currentlyGranted && onRequestPermissionRationale != null) {
-                                onRequestPermissionRationale(kind.name)
-                            } else {
-                                onTogglePermission(kind, currentlyGranted)
-                            }
-                        },
-                        onGrantAll = {
-                            if (onRequestPermissionRationale != null) {
-                                onRequestPermissionRationale("ALL")
-                            } else {
-                                onGrantAllPermissions()
-                            }
-                        },
+                        rows = permissionRows,
+                        onGrantRow = handleGrantRow,
+                        onGrantAll = handleGrantAll,
                         modifier = Modifier.fillMaxSize()
                     )
                     else -> PaletteOnboardingPage(

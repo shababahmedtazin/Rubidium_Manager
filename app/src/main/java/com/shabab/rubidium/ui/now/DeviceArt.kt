@@ -1,20 +1,25 @@
 package com.shabab.rubidium.ui.now
 
 import android.content.Context
-import android.graphics.BitmapFactory
 import android.hardware.camera2.CameraManager
 import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -33,13 +38,17 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.shabab.rubidium.data.real.deviceart.DeviceArtResolver
 import com.shabab.rubidium.ui.design.RubidiumTheme
+import com.shabab.rubidium.ui.design.components.InkButton
+import com.shabab.rubidium.ui.design.components.InkButtonVariant
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -49,37 +58,87 @@ fun DeviceArt(
     modelName: String,
     modifier: Modifier = Modifier,
     brandHint: String = "",
+    marketingName: String = "",
+    reloadKey: Int = 0,
     testTag: String = "device_art"
 ) {
     val context = LocalContext.current
-    val normalizedKeys = remember(modelName) {
-        buildList {
-            add(normalizeModelForAsset(modelName))
-            val buildModel = Build.MODEL.orEmpty()
-            if (buildModel.isNotBlank()) add(normalizeModelForAsset(buildModel))
-        }.filter { it.isNotBlank() }.distinct()
-    }
-
-    val assetBitmap: ImageBitmap? = remember(normalizedKeys, context) {
-        loadDeviceArtAsset(context, normalizedKeys)
-    }
-
-    if (assetBitmap != null) {
-        Image(
-            bitmap = assetBitmap,
-            contentDescription = "$modelName illustration",
-            contentScale = ContentScale.Fit,
-            modifier = modifier
-                .height(220.dp)
-                .testTag(testTag)
-        )
-    } else {
-        ProceduralSplitPhoneArt(
-            modelName = modelName,
-            brandHint = brandHint,
-            testTag = testTag,
-            modifier = modifier
-        )
+    val density = LocalDensity.current
+    // The panel is a fixed 220 dp tall; the width comes from the caller
+    // (Home gives it 40% of the panel). Images are decoded at exactly
+    // that size, off the main thread, via DeviceArtResolver — the old
+    // code decoded the full-size asset with BitmapFactory inside
+    // remember(), i.e. on the composition/main thread with no
+    // downsampling. Until the load finishes (or when nothing is on
+    // disk) the procedural art shows, so there is never a blank.
+    BoxWithConstraints(
+        modifier = modifier.height(220.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        val targetWidthPx = with(density) { maxWidth.roundToPx() }.coerceAtLeast(1)
+        val targetHeightPx = with(density) { 220.dp.roundToPx() }.coerceAtLeast(1)
+        val resolver = remember(context) { DeviceArtResolver(context.applicationContext) }
+        val art by produceState<DeviceArtResolver.Result?>(
+            initialValue = null,
+            modelName, marketingName, targetWidthPx, targetHeightPx, reloadKey
+        ) {
+            value = resolver.load(
+                displayModel = modelName,
+                marketingName = marketingName,
+                targetWidthPx = targetWidthPx,
+                targetHeightPx = targetHeightPx
+            )
+        }
+        var showBack by remember(modelName, reloadKey) { mutableStateOf(false) }
+        val front = art?.front?.asImageBitmap()
+        val back = art?.back?.asImageBitmap()
+        val shown = if (showBack) back ?: front else front ?: back
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            if (shown != null) {
+                Image(
+                    bitmap = shown,
+                    contentDescription = "$modelName illustration",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag(testTag)
+                )
+            } else {
+                ProceduralSplitPhoneArt(
+                    modelName = modelName,
+                    brandHint = brandHint,
+                    testTag = testTag,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            // Front/Back toggle, only when both sides exist.
+            if (front != null && back != null) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    InkButton(
+                        text = "Front",
+                        testTag = "${testTag}_front_btn",
+                        onClick = { showBack = false },
+                        variant = InkButtonVariant.TEXT,
+                        compact = true
+                    )
+                    InkButton(
+                        text = "Back",
+                        testTag = "${testTag}_back_btn",
+                        onClick = { showBack = true },
+                        variant = InkButtonVariant.TEXT,
+                        compact = true
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -278,26 +337,6 @@ private fun ProceduralSplitPhoneArt(
         }
     }
 }
-
-private fun loadDeviceArtAsset(context: Context, keys: List<String>): ImageBitmap? {
-    for (key in keys) {
-        val path = "device_art/$key.webp"
-        val decoded = runCatching {
-            context.assets.open(path).use { stream ->
-                BitmapFactory.decodeStream(stream)?.asImageBitmap()
-            }
-        }.getOrNull()
-        if (decoded != null) return decoded
-    }
-    return null
-}
-
-private fun normalizeModelForAsset(raw: String): String =
-    raw.substringBefore("(")
-        .trim()
-        .lowercase(Locale.US)
-        .replace(Regex("[^a-z0-9]+"), "_")
-        .trim('_')
 
 private fun detectCameraCount(context: Context): Int =
     runCatching {

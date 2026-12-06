@@ -8,6 +8,7 @@ import com.shabab.rubidium.data.model.AutoCleanConfig
 import com.shabab.rubidium.data.model.AutoCleanFrequency
 import com.shabab.rubidium.data.model.CleanCategory
 import com.shabab.rubidium.data.model.CleanCategoryId
+import com.shabab.rubidium.data.real.clean.CleanMath
 import com.shabab.rubidium.data.model.CleanPhase
 import com.shabab.rubidium.data.model.CleanUndoToken
 import com.shabab.rubidium.data.model.ResourceState
@@ -47,11 +48,30 @@ data class CleanUiState(
     val categories: List<CleanCategory>
         get() = (categoriesState as? ResourceState.Success)?.data ?: emptyList()
 
+    // Link categories (Duplicates, Unused apps) are never cleaned here,
+    // so they count toward neither the header total nor the selection.
     val totalReclaimableBytes: Long
-        get() = categories.sumOf { it.sizeBytes }
+        get() = categories.filter { !it.id.isLinkOnly }.sumOf { it.sizeBytes }
 
     val selectedCategories: List<CleanCategory>
-        get() = categories.filter { it.enabled && it.sizeBytes > 0L }
+        get() = categories.filter { it.enabled && it.sizeBytes > 0L && !it.id.isLinkOnly }
+
+    /** The confirm sheet's subtitle: low-risk items are purged after the
+     * 10 s undo window, your-content items sit in trash for 30 days. */
+    val confirmSubtitle: String
+        get() {
+            val ids = selectedCategories.map { it.id }.toSet()
+            val hasLowRisk = ids.any { it in CleanMath.LOW_RISK_CATEGORY_IDS }
+            val hasContent = ids.any { it in CleanMath.CONTENT_CATEGORY_IDS }
+            return when {
+                hasLowRisk && hasContent ->
+                    "Junk & temp files are permanently deleted after 10 seconds; APKs & old files stay in trash for 30 days."
+                hasLowRisk ->
+                    "Permanently deleted after 10 seconds — undo is available until then."
+                else ->
+                    "Moved to trash for 30 days — nothing is permanently deleted yet."
+            }
+        }
 
     val selectedBytes: Long
         get() = selectedCategories.sumOf { it.sizeBytes }
@@ -67,7 +87,14 @@ private data class CleanTransientState(
 )
 
 class CleanViewModel(
-    private val repository: CleanRepository
+    private val repository: CleanRepository,
+    /**
+     * W9.6 — called after the auto-clean config changes (toggle /
+     * frequency) so the caller can re-assert the scheduled work. The
+     * threshold needs no reschedule (the worker reads it at run time).
+     * Null in tests / previews that have no WorkManager.
+     */
+    private val onAutoCleanChanged: (() -> Unit)? = null
 ) : ViewModel() {
 
     private val transient = MutableStateFlow(CleanTransientState())
@@ -144,6 +171,11 @@ class CleanViewModel(
             viewModelScope.launch { _events.emit(CleanEvent.OpenDuplicates) }
             return
         }
+        if (category.id.isLinkOnly) {
+            // Unused apps: a link to the Apps list, not a cleanable category.
+            viewModelScope.launch { _events.emit(CleanEvent.NavigateTool("apps")) }
+            return
+        }
         val current = transient.value.expandedIds
         val next = if (category.id in current) current - category.id else current + category.id
         transient.value = transient.value.copy(expandedIds = next)
@@ -172,7 +204,7 @@ class CleanViewModel(
         cleanJob = viewModelScope.launch {
             repository.runClean(selectedIds).collect { nextPhase ->
                 transient.value = transient.value.copy(phase = nextPhase)
-                if (nextPhase is CleanPhase.Success) {
+                if (nextPhase is CleanPhase.Success && !nextPhase.summary.freedMeasured) {
                     val freedLabel = Formatters.formatBytes(nextPhase.summary.freedBytes)
                     _events.emit(
                         CleanEvent.ShowUndo(
@@ -198,6 +230,19 @@ class CleanViewModel(
 
     fun finishSuccess() {
         transient.value = transient.value.copy(phase = CleanPhase.Idle)
+    }
+
+    fun emptyTrashNow() {
+        viewModelScope.launch {
+            repository.emptyTrashNow().onSuccess { freed ->
+                transient.value = transient.value.copy(phase = CleanPhase.Idle)
+                _events.emit(
+                    CleanEvent.ShowMessage("Trash emptied — freed ${Formatters.formatBytes(freed)}")
+                )
+            }.onFailure { err ->
+                _events.emit(CleanEvent.ShowMessage(err.message ?: "Couldn't empty trash"))
+            }
+        }
     }
 
     fun shareSummary(summaryBytes: Long) {
@@ -271,6 +316,7 @@ class CleanViewModel(
     fun setAutoCleanEnabled(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateAutoClean { it.copy(enabled = enabled) }
+            onAutoCleanChanged?.invoke()
             _events.emit(CleanEvent.ShowMessage(if (enabled) "Auto-clean enabled" else "Auto-clean paused"))
         }
     }
@@ -278,6 +324,7 @@ class CleanViewModel(
     fun setAutoCleanFrequency(freq: AutoCleanFrequency) {
         viewModelScope.launch {
             repository.updateAutoClean { it.copy(frequency = freq) }
+            onAutoCleanChanged?.invoke()
             _events.emit(CleanEvent.ShowMessage("Auto-clean set to ${freq.label}"))
         }
     }
@@ -294,10 +341,13 @@ class CleanViewModel(
         }
     }
 
-    class Factory(private val repository: CleanRepository) : ViewModelProvider.Factory {
+    class Factory(
+        private val repository: CleanRepository,
+        private val onAutoCleanChanged: (() -> Unit)? = null
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return CleanViewModel(repository) as T
+            return CleanViewModel(repository, onAutoCleanChanged) as T
         }
     }
 }

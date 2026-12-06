@@ -1,0 +1,136 @@
+{
+  "androidRelease": null,
+  "capabilities": [
+    {
+      "checkedAtEpochMs": 0,
+      "detail": "Not probed yet. Run the app on the Nothing Phone (4a); the probe fills this in on first launch.",
+      "id": "BATTERY",
+      "label": "Battery",
+      "status": "Unknown"
+    },
+    {
+      "checkedAtEpochMs": 0,
+      "detail": "Not probed yet. Run the app on the Nothing Phone (4a); the probe fills this in on first launch.",
+      "id": "STORAGE",
+      "label": "Storage",
+      "status": "Unknown"
+    },
+    {
+      "checkedAtEpochMs": 0,
+      "detail": "Not probed yet. Run the app on the Nothing Phone (4a); the probe fills this in on first launch.",
+      "id": "MEMORY",
+      "label": "Memory",
+      "status": "Unknown"
+    },
+    {
+      "checkedAtEpochMs": 0,
+      "detail": "Not probed yet. Run the app on the Nothing Phone (4a); the probe fills this in on first launch.",
+      "id": "THERMAL",
+      "label": "Thermal",
+      "status": "Unknown"
+    },
+    {
+      "checkedAtEpochMs": 0,
+      "detail": "Not probed yet. Run the app on the Nothing Phone (4a); the probe fills this in on first launch.",
+      "id": "CPU_FREQ",
+      "label": "CPU frequency files",
+      "status": "Unknown"
+    },
+    {
+      "checkedAtEpochMs": 0,
+      "detail": "Not probed yet. Run the app on the Nothing Phone (4a); the probe fills this in on first launch.",
+      "id": "CPU_STAT",
+      "label": "CPU stat",
+      "status": "Unknown"
+    },
+    {
+      "checkedAtEpochMs": 0,
+      "detail": "Not probed yet. Run the app on the Nothing Phone (4a); the probe fills this in on first launch.",
+      "id": "SENSORS",
+      "label": "Sensors",
+      "status": "Unknown"
+    },
+    {
+      "checkedAtEpochMs": 0,
+      "detail": "Not probed yet. Run the app on the Nothing Phone (4a); the probe fills this in on first launch.",
+      "id": "WIFI",
+      "label": "Wi-Fi",
+      "status": "Unknown"
+    },
+    {
+      "checkedAtEpochMs": 0,
+      "detail": "Not probed yet. Run the app on the Nothing Phone (4a); the probe fills this in on first launch.",
+      "id": "BLUETOOTH",
+      "label": "Bluetooth",
+      "status": "Unknown"
+    },
+    {
+      "checkedAtEpochMs": 0,
+      "detail": "Not probed yet. Run the app on the Nothing Phone (4a); the probe fills this in on first launch.",
+      "id": "GNSS",
+      "label": "Location / GNSS",
+      "status": "Unknown"
+    },
+    {
+      "checkedAtEpochMs": 0,
+      "detail": "Not probed yet. Run the app on the Nothing Phone (4a); the probe fills this in on first launch.",
+      "id": "TELEPHONY",
+      "label": "Telephony",
+      "status": "Unknown"
+    },
+    {
+      "checkedAtEpochMs": 0,
+      "detail": "Not probed yet. Run the app on the Nothing Phone (4a); the probe fills this in on first launch.",
+      "id": "CAMERA",
+      "label": "Camera",
+      "status": "Unknown"
+    },
+    {
+      "checkedAtEpochMs": 0,
+      "detail": "Not probed yet. Run the app on the Nothing Phone (4a); the probe fills this in on first launch.",
+      "id": "USAGE_STATS",
+      "label": "Usage access",
+      "status": "Unknown"
+    },
+    {
+      "checkedAtEpochMs": 0,
+      "detail": "Not probed yet. Run the app on the Nothing Phone (4a); the probe fills this in on first launch.",
+      "id": "ALL_FILES",
+      "label": "All-files access",
+      "status": "Unknown"
+    },
+    {
+      "checkedAtEpochMs": 0,
+      "detail": "Not probed yet. Run the app on the Nothing Phone (4a); the probe fills this in on first launch.",
+      "id": "NOTIFICATIONS",
+      "label": "Notifications",
+      "status": "Unknown"
+    },
+    {
+      "checkedAtEpochMs": 0,
+      "detail": "Not probed yet. Run the app on the Nothing Phone (4a); the probe fills this in on first launch.",
+      "id": "WRITE_SETTINGS",
+      "label": "Write settings",
+      "status": "Unknown"
+    },
+    {
+      "checkedAtEpochMs": 0,
+      "detail": "Not probed yet. Run the app on the Nothing Phone (4a); the probe fills this in on first launch.",
+      "id": "SHIZUKU",
+      "label": "Shizuku",
+      "status": "Unknown"
+    },
+    {
+      "checkedAtEpochMs": 0,
+      "detail": "Not probed yet. Run the app on the Nothing Phone (4a); the probe fills this in on first launch.",
+      "id": "ROOT",
+      "label": "Root (su binary)",
+      "status": "Unknown"
+    }
+  ],
+  "deviceModel": null,
+  "generatedAtEpochMs": null,
+  "generatedBy": "Rubidium CapabilityProbe (Slice 0) — template, not yet probed",
+  "note": "Template only. Statuses become Available / NeedsPermission / Limited / Unsupported after the first on-device probe run. W2-W11 slices must respect this file: never fake a value for a capability reported Limited or Unsupported.",
+  "sdkInt": null
+}

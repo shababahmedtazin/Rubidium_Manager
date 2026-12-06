@@ -111,6 +111,10 @@ fun LazyListScope.componentsModuleItems(
                     )
                 }
                 Spacer(Modifier.width(spacing.sm))
+                // W2.5 — root mode stays DISABLED: no Shizuku/root
+                // provider exists in this build (W11), and no su is
+                // ever spawned. The banner text comes from the
+                // reader ("Root mode not available in this build").
                 InkSwitch(
                     checked = rootModeEnabled,
                     onCheckedChange = { next ->
@@ -121,6 +125,7 @@ fun LazyListScope.componentsModuleItems(
                     },
                     testTag = "cmp_root_mode_switch",
                     onColor = colors.hardwareHue,
+                    enabled = false,
                     contentDescription = "Root mode (advanced)"
                 )
             }

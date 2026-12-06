@@ -28,6 +28,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shabab.rubidium.data.model.AppPermissionRisk
 import com.shabab.rubidium.data.model.AppRecord
 import com.shabab.rubidium.data.model.ResourceState
 import com.shabab.rubidium.domain.Formatters
@@ -64,9 +65,12 @@ fun AppAnalyzerScreen(
     val apps = uiState.allApps
     val sdkBuckets = remember(apps) { buildTargetSdkDistribution(apps) }
     val installerBuckets = remember(apps) { buildInstallerDistribution(apps) }
-    val permissionBuckets = remember(apps) { buildPermissionCountDistribution(apps) }
+    // W7.3 — dangerous-permission top 10 from the (background-enriched)
+    // permission lists; empty while the background pass is still running.
+    val dangerousApps = remember(apps) { buildDangerousPermissionTop(apps) }
+    val permissionsComputing = apps.isNotEmpty() && apps.none { it.permissions.isNotEmpty() }
     val largestApps = remember(apps) {
-        apps.sortedByDescending { it.totalSizeBytes }.take(12)
+        apps.sortedByDescending { it.totalSizeBytes }.take(10)
     }
     val maxLargestBytes = remember(largestApps) {
         (largestApps.firstOrNull()?.totalSizeBytes ?: 1L).coerceAtLeast(1L).toFloat()
@@ -163,17 +167,40 @@ fun AppAnalyzerScreen(
             item(key = "analyzer_permission_chart") {
                 Panel(testTag = "analyzer_permissions_panel") {
                     SectionHeader(
-                        title = "Granted Permissions per App",
-                        actionLabel = "${apps.sumOf { a -> a.permissions.count { it.granted } }} grants",
+                        title = "Most Dangerous Permissions",
+                        actionLabel = "Top ${dangerousApps.size}",
                         actionColor = colors.hardwareHue
                     )
                     Spacer(Modifier.height(spacing.gap))
-                    BarChart(
-                        values = permissionBuckets.map { it.second.toFloat() },
-                        barColor = colors.hardwareHue,
-                        bottomLabels = permissionBuckets.map { it.first },
-                        secondaryLabels = permissionBuckets.map { "${it.second}" }
-                    )
+                    if (permissionsComputing) {
+                        Text(
+                            text = "Computing…",
+                            style = typography.body,
+                            color = colors.muted
+                        )
+                    } else if (dangerousApps.isEmpty()) {
+                        Text(
+                            text = "No app has granted dangerous permissions.",
+                            style = typography.body,
+                            color = colors.muted
+                        )
+                    } else {
+                        val maxDangerous = (dangerousApps.firstOrNull()?.second ?: 1)
+                            .coerceAtLeast(1)
+                        Column(verticalArrangement = Arrangement.spacedBy(spacing.xs)) {
+                            dangerousApps.forEachIndexed { idx, (app, count) ->
+                                DangerousPermRankRow(
+                                    rank = idx + 1,
+                                    app = app,
+                                    dangerousCount = count,
+                                    progress = (count.toFloat() / maxDangerous.toFloat())
+                                        .coerceIn(0.06f, 1f),
+                                    accentColor = colors.hardwareHue,
+                                    onClick = { onOpenAppDetail(app.packageName) }
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -284,12 +311,96 @@ private fun LargestAppRankRow(
     }
 }
 
+@Composable
+private fun DangerousPermRankRow(
+    rank: Int,
+    app: AppRecord,
+    dangerousCount: Int,
+    progress: Float,
+    accentColor: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit
+) {
+    val colors = RubidiumTheme.colors
+    val radii = RubidiumTheme.radii
+    val spacing = RubidiumTheme.spacing
+    val sizes = RubidiumTheme.sizes
+    val typography = RubidiumTheme.typography
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = sizes.listRowMinHeight)
+            .clip(RoundedCornerShape(radii.panel))
+            .inkPressable(
+                testTag = "analyzer_dangerous_row_${app.packageName}",
+                onClick = onClick
+            )
+            .padding(horizontal = spacing.sm, vertical = spacing.sm),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(sizes.usageRankBadgeSize)
+                .clip(RoundedCornerShape(radii.chip))
+                .background(if (rank <= 3) accentColor else colors.well),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "$rank",
+                style = typography.label,
+                color = if (rank <= 3) colors.onHue(accentColor) else colors.muted
+            )
+        }
+        Spacer(Modifier.width(spacing.sm))
+        AppSquircleIcon(name = app.name, hueIndex = app.hueIndex)
+        Spacer(Modifier.width(spacing.md))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = app.name,
+                    style = typography.panelTitle,
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(spacing.sm))
+                Text(
+                    text = "$dangerousCount dangerous",
+                    style = typography.label,
+                    color = colors.danger,
+                    maxLines = 1
+                )
+            }
+            Spacer(Modifier.height(spacing.xs))
+            Text(
+                text = "${app.permissions.count { it.granted }} granted · ${app.packageName}",
+                style = typography.label,
+                color = colors.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(spacing.xs))
+            SegBar(
+                progress = progress,
+                hue = accentColor,
+                height = sizes.miniBarHeight
+            )
+        }
+    }
+}
+
 private fun buildTargetSdkDistribution(apps: List<AppRecord>): List<Pair<String, Int>> = listOf(
-    "≤31" to apps.count { it.targetSdk <= 31 },
-    "33" to apps.count { it.targetSdk in 32..33 },
-    "34" to apps.count { it.targetSdk == 34 },
-    "35" to apps.count { it.targetSdk == 35 },
-    "36" to apps.count { it.targetSdk >= 36 }
+    "Older" to apps.count { it.targetSdk <= 30 },
+    "12" to apps.count { it.targetSdk in 31..32 },
+    "13" to apps.count { it.targetSdk == 33 },
+    "14" to apps.count { it.targetSdk == 34 },
+    "15" to apps.count { it.targetSdk == 35 },
+    "16" to apps.count { it.targetSdk >= 36 }
 )
 
 private fun buildInstallerDistribution(apps: List<AppRecord>): List<Pair<String, Int>> = listOf(
@@ -305,9 +416,9 @@ private fun buildInstallerDistribution(apps: List<AppRecord>): List<Pair<String,
     }
 )
 
-private fun buildPermissionCountDistribution(apps: List<AppRecord>): List<Pair<String, Int>> = listOf(
-    "≤3" to apps.count { app -> app.permissions.count { it.granted } <= 3 },
-    "4" to apps.count { app -> app.permissions.count { it.granted } == 4 },
-    "5" to apps.count { app -> app.permissions.count { it.granted } == 5 },
-    "6+" to apps.count { app -> app.permissions.count { it.granted } >= 6 }
-)
+private fun buildDangerousPermissionTop(apps: List<AppRecord>): List<Pair<AppRecord, Int>> =
+    apps.map { app ->
+        app to app.permissions.count { it.granted && it.risk == AppPermissionRisk.HIGH }
+    }.filter { (_, count) -> count > 0 }
+        .sortedByDescending { (_, count) -> count }
+        .take(10)

@@ -17,7 +17,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -28,6 +27,7 @@ import androidx.compose.ui.platform.testTag
 import com.shabab.rubidium.data.PreferencesRepository
 import com.shabab.rubidium.data.model.InstrumentPreferences
 import com.shabab.rubidium.data.model.SimulatedAvailability
+import com.shabab.rubidium.data.real.utility.Welford
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
@@ -53,11 +53,12 @@ private data class LuxReferenceScale(
 )
 
 private val luxReferenceScales = listOf(
-    LuxReferenceScale("candle", "Candle", 0f, "Candlelight / dim night room (1–15 lx)"),
-    LuxReferenceScale("indoor", "Indoor", 50f, "Living room / hallway lighting (50–150 lx)"),
-    LuxReferenceScale("office", "Office", 300f, "Workstation / classroom lighting (300–500 lx)"),
-    LuxReferenceScale("overcast", "Overcast", 1_000f, "Cloudy outdoor daylight (1,000–5,000 lx)"),
-    LuxReferenceScale("daylight", "Daylight", 10_000f, "Direct outdoor sunlight (10,000+ lx)")
+    LuxReferenceScale("dark", "Dark", 0f, "Candlelight / dim night room (<10 lx)"),
+    LuxReferenceScale("dim", "Dim", 10f, "Dim room / hallway lighting (10–200 lx)"),
+    LuxReferenceScale("indoor", "Indoor", 200f, "Living room lighting (200–500 lx)"),
+    LuxReferenceScale("bright_office", "Bright office", 500f, "Workstation / classroom lighting (500–1,000 lx)"),
+    LuxReferenceScale("daylight", "Daylight", 1_000f, "Outdoor daylight (1,000–30,000 lx)"),
+    LuxReferenceScale("direct_sun", "Direct sun", 30_000f, "Direct sunlight (>30,000 lx)")
 )
 
 @Composable
@@ -83,8 +84,8 @@ fun LuxMeterScreen(
     var currentLux by remember { mutableFloatStateOf(0f) }
     var minLux by remember { mutableStateOf<Float?>(null) }
     var maxLux by remember { mutableFloatStateOf(0f) }
-    var sumLux by remember { mutableFloatStateOf(0f) }
-    var sampleCount by remember { mutableIntStateOf(0) }
+    // W4.6 — running average via Welford (stable, no growing sum).
+    val welford = remember { Welford() }
     var selectedChipId by rememberSaveable { mutableStateOf<String?>(null) }
     var showLoading by remember(isLoadingOverride) { mutableStateOf(isLoadingOverride) }
 
@@ -98,8 +99,7 @@ fun LuxMeterScreen(
             currentLux = lux
             minLux = minLux?.let { minOf(it, lux) } ?: lux
             if (lux > maxLux) maxLux = lux
-            sumLux += lux
-            sampleCount += 1
+            welford.add(lux)
         }
     )
 
@@ -113,7 +113,7 @@ fun LuxMeterScreen(
         }
     }
 
-    val avgLux = if (sampleCount > 0) sumLux / sampleCount else currentLux
+    val avgLux = if (welford.count > 0) welford.mean else currentLux
     val matchedScale = luxReferenceScales.lastOrNull { currentLux >= it.minLux } ?: luxReferenceScales.first()
     val accent = colors.filesHue
 
@@ -228,8 +228,8 @@ fun LuxMeterScreen(
                         triggerHaptic(false)
                         minLux = currentLux
                         maxLux = currentLux
-                        sumLux = currentLux
-                        sampleCount = 1
+                        welford.reset()
+                        welford.add(currentLux)
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -242,6 +242,13 @@ fun LuxMeterScreen(
                     text = "Reference lighting",
                     style = typography.panelTitle,
                     color = colors.ink
+                )
+                Spacer(Modifier.height(spacing.xs))
+                // W4.6 — honesty label: phone light sensors are uncalibrated.
+                Text(
+                    text = "Estimated — phone light sensors vary by device and cover.",
+                    style = typography.label,
+                    color = colors.muted
                 )
                 Spacer(Modifier.height(spacing.sm))
                 val activeScale = luxReferenceScales.firstOrNull {

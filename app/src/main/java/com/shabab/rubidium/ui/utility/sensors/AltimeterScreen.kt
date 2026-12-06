@@ -23,17 +23,23 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import com.shabab.rubidium.data.PreferencesRepository
+import com.shabab.rubidium.data.UtilitySettings
+import com.shabab.rubidium.data.UtilitySettingsStore
 import com.shabab.rubidium.data.model.InstrumentPreferences
 import com.shabab.rubidium.data.model.SimulatedAvailability
+import com.shabab.rubidium.data.real.utility.exponentialSmooth
+import com.shabab.rubidium.data.real.utility.seaLevelFromKnownAltitude
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.EmptyState
 import com.shabab.rubidium.ui.design.components.InkButton
@@ -51,8 +57,8 @@ import com.shabab.rubidium.ui.design.shapes.RubidiumShape
 import com.shabab.rubidium.ui.utility.UtilityExportFooter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import java.util.Locale
-import kotlin.math.pow
 
 private const val MAX_ALTITUDE_TREND_POINTS = 120
 private const val STANDARD_SEA_LEVEL_HPA = 1013.25f
@@ -72,14 +78,27 @@ fun AltimeterScreen(
     val radii = RubidiumTheme.radii
     val typography = RubidiumTheme.typography
     val triggerHaptic = rememberInstrumentHaptic()
+    val appContext = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
 
     var prefs by remember { mutableStateOf(InstrumentPreferences()) }
     LaunchedEffect(preferencesRepository) {
         preferencesRepository?.preferences?.collectLatest { prefs = it }
     }
 
+    // W4.6 — sea-level reference persisted in DataStore (was
+    // rememberSaveable only, lost on reinstall/process death).
+    val utilityStore = remember(appContext) { UtilitySettingsStore(appContext) }
+    var utilitySettings by remember { mutableStateOf(UtilitySettings()) }
+    LaunchedEffect(utilityStore) {
+        utilityStore.settings.collectLatest { utilitySettings = it }
+    }
+    val seaLevelHpa = utilitySettings.altimeterSeaLevelHpa
+
     var pressureHpa by remember { mutableFloatStateOf(SensorManager.PRESSURE_STANDARD_ATMOSPHERE) }
-    var seaLevelHpa by rememberSaveable { mutableFloatStateOf(STANDARD_SEA_LEVEL_HPA) }
+    // W4.6 — exponential smoothing (alpha 0.2) on the raw pressure so
+    // the altitude numeral and trend don't jitter with sensor noise.
+    var smoothedHpa by remember { mutableStateOf<Float?>(null) }
     val historyAltitudes = remember { mutableStateListOf<Float>() }
     var showLoading by remember(isLoadingOverride) { mutableStateOf(isLoadingOverride) }
     var showSeaLevelSheet by rememberSaveable { mutableStateOf(false) }
@@ -91,12 +110,15 @@ fun AltimeterScreen(
         sensorTypes = listOf(Sensor.TYPE_PRESSURE),
         samplingPeriodUs = SensorManager.SENSOR_DELAY_UI,
         enabled = !isLoadingOverride && prefs.simulatedAvailability != SimulatedAvailability.UNSUPPORTED,
-        throttleIntervalMs = 500L, // Cap elevation trend additions cleanly while keeping barometric samples responsive
+        // W4.6 — trend at 1 Hz (was 500 ms).
+        throttleIntervalMs = 1_000L,
         onThrottledUiTick = { event ->
             showLoading = false
             val hpa = event.values.firstOrNull()?.takeIf { it > 0f } ?: return@rememberThrottledSensor
-            pressureHpa = hpa
-            val alt = SensorManager.getAltitude(seaLevelHpa, hpa)
+            val smoothed = smoothedHpa?.let { exponentialSmooth(it, hpa, 0.2f) } ?: hpa
+            smoothedHpa = smoothed
+            pressureHpa = smoothed
+            val alt = SensorManager.getAltitude(seaLevelHpa, smoothed)
             if (historyAltitudes.size >= MAX_ALTITUDE_TREND_POINTS) {
                 historyAltitudes.removeAt(0)
             }
@@ -296,7 +318,8 @@ fun AltimeterScreen(
                     variant = InkButtonVariant.QUIET,
                     onClick = {
                         triggerHaptic(false)
-                        seaLevelHpa = STANDARD_SEA_LEVEL_HPA
+                        // W4.6 — persist the reset reference.
+                        scope.launch { utilityStore.saveAltimeterSeaLevel(STANDARD_SEA_LEVEL_HPA) }
                         showSeaLevelSheet = false
                     },
                     modifier = Modifier.weight(1f)
@@ -310,7 +333,8 @@ fun AltimeterScreen(
                         triggerHaptic(false)
                         val parsed = seaLevelInput.toFloatOrNull()
                         if (parsed != null && parsed in 850f..1100f) {
-                            seaLevelHpa = parsed
+                            // W4.6 — persist the new reference.
+                            scope.launch { utilityStore.saveAltimeterSeaLevel(parsed) }
                             showSeaLevelSheet = false
                         } else {
                             onShowSnackbar("Enter pressure between 850 and 1100 hPa")
@@ -355,11 +379,14 @@ fun AltimeterScreen(
                     triggerHaptic(false)
                     val knownMeters = knownAltitudeInput.toFloatOrNull()
                     if (knownMeters != null && knownMeters in -500f..10_000f) {
-                        val factor = (1.0 - (knownMeters / 44_330.0)).coerceAtLeast(0.1)
-                        val derivedSeaLevel = (pressureHpa / factor.pow(5.255)).toFloat()
-                        seaLevelHpa = derivedSeaLevel.coerceIn(850f, 1100f)
+                        // W4.6 — same formula as before, now via the tested
+                        // pure helper, and persisted in DataStore.
+                        val derivedSeaLevel =
+                            seaLevelFromKnownAltitude(pressureHpa, knownMeters)
+                                .coerceIn(850f, 1100f)
+                        scope.launch { utilityStore.saveAltimeterSeaLevel(derivedSeaLevel) }
                         showKnownAltSheet = false
-                        onShowSnackbar(String.format(Locale.US, "Reference set to %.2f hPa", seaLevelHpa))
+                        onShowSnackbar(String.format(Locale.US, "Reference set to %.2f hPa", derivedSeaLevel))
                     } else {
                         onShowSnackbar("Enter altitude in meters (-500 to 10,000)")
                     }

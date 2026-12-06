@@ -30,6 +30,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shabab.rubidium.domain.home.SuggestionInputs
 import com.shabab.rubidium.domain.home.SuggestionItem
 import com.shabab.rubidium.domain.home.SuggestionRules
+import com.shabab.rubidium.domain.home.SuggestionSnooze
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.EmptyState
 import com.shabab.rubidium.ui.design.components.EmptyStateKind
@@ -37,18 +38,12 @@ import com.shabab.rubidium.ui.design.components.SectionHeader
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
-import java.io.IOException
-
-private const val SNOOZE_SEVEN_DAYS_MS = 7L * 24L * 60L * 60L * 1000L
 
 private val Context.suggestionSnoozeDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "rubidium_suggestion_snoozes"
 )
 
 private val SNOOZE_MAP_KEY = stringPreferencesKey("snoozed_until_json")
-private val snoozeJson = Json { ignoreUnknownKeys = true }
 
 @Composable
 fun SuggestionsCarousel(
@@ -68,7 +63,7 @@ fun SuggestionsCarousel(
                 if (err is IOException) emit(emptyPreferences()) else throw err
             }
             .map { prefs ->
-                decodeSnoozeMap(prefs[SNOOZE_MAP_KEY])
+                SuggestionSnooze.decode(prefs[SNOOZE_MAP_KEY])
             }
     }
     val snoozeMap by snoozeMapFlow.collectAsStateWithLifecycle(
@@ -86,7 +81,7 @@ fun SuggestionsCarousel(
     }
 
     val snoozeForSevenDays: (SuggestionItem) -> Unit = { item ->
-        val untilMillis = System.currentTimeMillis() + SNOOZE_SEVEN_DAYS_MS
+        val untilMillis = SuggestionSnooze.snoozeUntil(System.currentTimeMillis())
         scope.launch {
             saveSnooze(context.applicationContext, item.id, untilMillis)
             onShowSnackbar("Snoozed \"${item.title}\" for 7 days")
@@ -154,15 +149,11 @@ private suspend fun saveSnooze(
 ) {
     val now = System.currentTimeMillis()
     context.suggestionSnoozeDataStore.edit { prefs ->
-        val existing = decodeSnoozeMap(prefs[SNOOZE_MAP_KEY])
-            .filterValues { it > now }
+        val existing = SuggestionSnooze.pruneExpired(
+            SuggestionSnooze.decode(prefs[SNOOZE_MAP_KEY]),
+            now
+        )
         val updated = existing + (ruleId to untilMillis)
-        prefs[SNOOZE_MAP_KEY] = snoozeJson.encodeToString(updated)
+        prefs[SNOOZE_MAP_KEY] = SuggestionSnooze.encode(updated)
     }
-}
-
-private fun decodeSnoozeMap(raw: String?): Map<String, Long> {
-    if (raw.isNullOrBlank()) return emptyMap()
-    return runCatching { snoozeJson.decodeFromString<Map<String, Long>>(raw) }
-        .getOrDefault(emptyMap())
 }

@@ -20,7 +20,10 @@ object WaterTestConfig {
     const val PRESS_TRIAL_DURATION_MS = 3_000L
 
     /** Brief release pause between trials so internal pressure equalizes. */
-    const val TRIAL_SETTLE_DURATION_MS = 1_400L
+    const val TRIAL_SETTLE_DURATION_MS = 2_000L
+
+    /** Final window of the settle phase re-used as a quick re-baseline. */
+    const val REBASELINE_WINDOW_MS = 1_000L
 
     /** Number of press trials averaged into the final seal verdict. */
     const val REQUIRED_TRIALS_COUNT = 3
@@ -32,22 +35,23 @@ object WaterTestConfig {
     const val CHART_MAX_POINTS = 120
 
     /**
-     * Minimum average peak rise above baseline (in hPa) to consider the seal
+     * Minimum median peak rise above baseline (in hPa) to consider the seal
      * likely intact. Needs tuning on real devices (some rigid phones produce
      * 0.25–0.4 hPa while larger flexible backs produce 0.8–2.5+ hPa).
      */
     const val MINIMUM_INTACT_RISE_HPA = 0.30f
 
     /**
-     * Lower bound (in hPa) separating a weak/compromised seal response from
-     * virtually no detectable press response ("Inconclusive"). Needs tuning on
-     * real devices.
+     * Weak-response boundary as a ratio of [MINIMUM_INTACT_RISE_HPA]:
+     * median rise below 0.5 × 0.30 = 0.15 hPa is "weak, seal may be
+     * compromised". Needs tuning on real devices.
      */
-    const val WEAK_RESPONSE_RISE_HPA = 0.08f
+    const val WEAK_RATIO = 0.5f
 
     /**
      * Minimum individual trial rise (in hPa) to count as a genuine press.
-     * Needs tuning on real devices.
+     * Trials below this are treated as "no press" and make the run
+     * Inconclusive rather than Weak. Needs tuning on real devices.
      */
     const val MIN_PEAK_SPIKE_FOR_PRESS_HPA = 0.05f
 
@@ -56,7 +60,25 @@ object WaterTestConfig {
      * 3-second hold; higher values indicate wind, motion, or rapid HVAC change.
      * Needs tuning on real devices.
      */
-    const val MAX_BASELINE_DRIFT_STD_HPA = 0.12f
+    const val NOISE_STD_MAX_HPA = 0.08f
+
+    /**
+     * Flat-and-still pre-check (accelerometer, 3 s baseline window):
+     * mean z must be within 9.8 ± 1.0 m/s² and the z standard deviation
+     * below 0.15 m/s². Needs tuning on real devices.
+     */
+    const val FLAT_Z_MEAN_MS2 = 9.8f
+    const val FLAT_Z_TOLERANCE_MS2 = 1.0f
+    const val STILL_ACCEL_STD_MAX_MS2 = 0.15f
+
+    /** Samples in the first 200 ms after touch-down are ignored (press spike). */
+    const val TOUCH_IGNORE_MS = 200L
+
+    /** Trial pressure is smoothed with a 5-sample moving average before peaking. */
+    const val MOVING_AVERAGE_WINDOW = 5
+
+    /** Trial rises are inconsistent when max/min exceeds this ratio. */
+    const val INCONSISTENT_RATIO = 4f
 
     const val DEFAULT_BASELINE_PRESET_NAME = "Before repair"
 }

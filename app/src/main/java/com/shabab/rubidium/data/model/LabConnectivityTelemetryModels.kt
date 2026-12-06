@@ -42,7 +42,11 @@ data class WifiTelemetry(
     val deviceMacNote: String,
     val deviceMacExplanation: String,
     val capabilities: List<String>,
-    val nearbyNetworks: List<WifiNetworkEntry>
+    val nearbyNetworks: List<WifiNetworkEntry>,
+    // W6.1 — live radio state, defaulted so the fake catalog compiles unchanged.
+    val wifiEnabled: Boolean = true,
+    val locationEnabled: Boolean = true,
+    val scanThrottled: Boolean = false
 )
 
 enum class BluetoothDeviceIconKind {
@@ -50,7 +54,14 @@ enum class BluetoothDeviceIconKind {
     WATCH,
     SPEAKER,
     CONTROLLER,
-    CAR
+    CAR,
+    // W6.2 — the major device class can be a phone, a computer, a
+    // health device, or something uncategorised; mislabelling those as
+    // headphones would be wrong, so they get their own kinds.
+    PHONE,
+    COMPUTER,
+    HEALTH,
+    OTHER
 }
 
 data class BluetoothDeviceEntry(
@@ -61,7 +72,10 @@ data class BluetoothDeviceEntry(
     val batteryPercent: Int?,
     val rssiDbm: Int?,
     val activeCodec: String?,
-    val isConnected: Boolean
+    val isConnected: Boolean,
+    // W6.2 — Classic/LE/Dual from BluetoothDevice.getType(); blank in
+    // the fake catalog (pre-W6.2 entries predate the field).
+    val deviceType: String = ""
 )
 
 data class BluetoothTelemetry(
@@ -79,7 +93,11 @@ data class BluetoothTelemetry(
     val leAudioSupport: String,
     val supportedProfiles: List<String>,
     val connectedDevices: List<BluetoothDeviceEntry>,
-    val pairedDevices: List<BluetoothDeviceEntry>
+    val pairedDevices: List<BluetoothDeviceEntry>,
+    // W6.2 — live radio/scan state, defaulted so the fake catalog compiles unchanged.
+    val isEnabled: Boolean = true,
+    val isScanning: Boolean = false,
+    val nearbyScanResults: List<BluetoothDeviceEntry> = emptyList()
 )
 
 data class CellTowerEntry(
@@ -131,8 +149,13 @@ data class NetworkSimTelemetry(
     val secureElementLimited: String,
     val uwbSupported: Boolean,
     val uwbReason: String,
+    val satelliteSupported: Boolean = true,
     val satelliteSupportedLabel: String,
-    val satelliteDetails: String
+    val satelliteDetails: String,
+    // W6.3 — live permission/signal state, defaulted so the fake catalog compiles unchanged.
+    val hasPhoneStatePermission: Boolean = true,
+    val hasLocationPermission: Boolean = true,
+    val hasSignal: Boolean = true
 )
 
 enum class GnssConstellationKind(val label: String, val code: String) {
@@ -175,7 +198,16 @@ data class GnssTelemetry(
     val mockLocationDetected: Boolean,
     val capabilities: List<String>,
     val constellations: List<GnssConstellationStat>,
-    val satellites: List<GnssSatelliteReading>
+    val satellites: List<GnssSatelliteReading>,
+    // W6.4 — fix detail fields, defaulted so the fake catalog compiles unchanged.
+    val hasFix: Boolean = false,
+    val bearingDeg: Float? = null,
+    val verticalAccuracyMeters: Float? = null,
+    val speedAccuracyMetersPerSec: Float? = null,
+    val locationAgeMs: Long? = null,
+    val ttffMs: Long? = null,
+    val isDualFrequency: Boolean = false,
+    val isLocationEnabled: Boolean = true
 )
 
 enum class UsbPortMode(val label: String) {
@@ -196,6 +228,12 @@ data class UsbPeripheralEntry(
     val accessGranted: Boolean
 )
 
+data class UsbAccessoryEntry(
+    val manufacturer: String,
+    val model: String,
+    val version: String
+)
+
 data class UsbTelemetry(
     val availability: LabAvailability,
     val activeMode: UsbPortMode,
@@ -207,5 +245,11 @@ data class UsbTelemetry(
     val chargingAmps: Float,
     val chargingProtocol: String,
     val peripherals: List<UsbPeripheralEntry>,
-    val hapticsSummary: String
+    // W6.5 — live USB_STATE extras and accessory list, defaulted so the fake catalog compiles unchanged.
+    val adbActive: Boolean = false,
+    val accessorySupported: Boolean = false,
+    val accessories: List<UsbAccessoryEntry> = emptyList(),
+    // W6.5 — true when the role row is the "not reported" Limited
+    // string, so the hero shows only the charging protocol.
+    val roleLimited: Boolean = false
 )

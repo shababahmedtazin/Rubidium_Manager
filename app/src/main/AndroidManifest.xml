@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- W4.1: fastest sensor sampling (normal permission, no prompt). -->
+    <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
@@ -10,15 +12,65 @@
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- W6.6 — cellular data check requests a cellular network (normal permission). -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" />
-    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+    <!-- W6.2 — neverForLocation: this app never derives physical location
+         from Bluetooth scan results, so no location permission is needed
+         alongside BLUETOOTH_SCAN for discovery. -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.NFC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- W9.1: battery monitor runs as a special-use foreground service. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- W9.2: restart the battery monitor after a reboot (BootReceiver). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Power UI slice — Toggles tab: WRITE_SECURE_SETTINGS is a
+         signature|privileged permission the app can never hold by
+         install; Shizuku grants it with `pm grant`. It must still be
+         DECLARED here, or `pm grant` fails with "Package
+         com.shabab.rubidium has not requested permission
+         android.permission.WRITE_SECURE_SETTINGS" (verified from the
+         real stack trace). tools:ignore silences the lint error for
+         declaring a protected permission. -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
+    <!-- W11.1 — Shizuku authorization: the manager app declares this
+         dangerous permission and only lists apps that request it
+         (docs/shizuku-notes.md). Without it Rubidium can never be
+         granted Shizuku access. -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+
+    <!-- W7.1 — full installed-apps list (personal sideload build). -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- W7.1/W7.4 — system uninstall dialog (ACTION_DELETE). -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <!-- W7.7 — APK inspector installs through the system PackageInstaller. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- W8.1 — media read (Android 13+ granular) for the Limited
+         (MediaStore-scoped) file index; full walk needs all-files access
+         (MANAGE_EXTERNAL_STORAGE, special access, granted in Settings).
+         READ_EXTERNAL_STORAGE is kept for API ≤ 32 only. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
@@ -30,7 +82,14 @@
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <uses-feature android:name="android.hardware.nfc" android:required="false" />
 
+    <!-- Slice 0: let the capability probe see whether the Shizuku app is
+         installed (package visibility query, no permission needed). -->
+    <queries>
+        <package android:name="moe.shizuku.privileged.api" />
+    </queries>
+
     <application
+        android:name="com.shabab.rubidium.RubidiumApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -41,7 +100,7 @@
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.Rubidium">
         <activity
-            android:name=".MainActivity"
+            android:name="com.shabab.rubidium.MainActivity"
             android:exported="true"
             android:label="@string/app_name"
             android:theme="@style/Theme.Rubidium">
@@ -51,6 +110,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- W11.1 — Shizuku content provider (docs/shizuku-notes.md).
+             The android:permission protects it from normal apps; Sui is
+             auto-initialized here from Shizuku-API 12.1.0 (not opted out). -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -60,6 +129,45 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+        <!-- W9.1: battery monitor foreground service (specialUse type:
+             on-device battery monitoring). W9.2: the real Franco-style
+             notification (MonitorFormatter output) replaces the W9.1
+             placeholder. -->
+        <service
+            android:name="com.shabab.rubidium.data.service.BatteryMonitorService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="On-device battery monitoring notification" />
+        </service>
+        <!-- W9.2: restart the battery monitor after a reboot (only when
+             the monitor was left on AND "Start on boot" is on); the
+             swipe-away detector for the monitor notification. -->
+        <receiver
+            android:name="com.shabab.rubidium.data.service.BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name="com.shabab.rubidium.data.service.MonitorDismissReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.shabab.rubidium.action.MONITOR_NOTIFICATION_DISMISSED" />
+            </intent-filter>
+        </receiver>
+        <!-- W7.7: install-status receiver for the APK inspector's
+             PackageInstaller sessions (not exported; the intent is
+             explicit to this app). -->
+        <receiver
+            android:name="com.shabab.rubidium.data.real.apps.ApkInstallReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.shabab.rubidium.APK_INSTALL_STATUS" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

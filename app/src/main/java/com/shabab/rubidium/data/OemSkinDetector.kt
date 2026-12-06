@@ -2,7 +2,7 @@ package com.shabab.rubidium.data
 
 import android.content.Context
 import android.os.Build
-import com.example.BuildConfig
+import com.shabab.rubidium.BuildConfig
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 

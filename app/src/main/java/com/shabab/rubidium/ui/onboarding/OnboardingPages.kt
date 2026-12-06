@@ -45,6 +45,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
+import com.shabab.rubidium.data.PermissionRowState
+import com.shabab.rubidium.data.buildPermissionRows
 import com.shabab.rubidium.data.model.AppPermissionKind
 import com.shabab.rubidium.data.model.AppearanceMode
 import com.shabab.rubidium.data.model.InstrumentPreferences
@@ -60,9 +62,9 @@ import com.shabab.rubidium.ui.design.components.SignalDot
 import com.shabab.rubidium.ui.design.modifiers.controlOutline
 import com.shabab.rubidium.ui.design.shapes.RubidiumShape
 import com.shabab.rubidium.ui.settings.PalettePickerGrid
-import com.shabab.rubidium.ui.settings.permissionHue
-import com.shabab.rubidium.ui.settings.permissionIcon
-import com.shabab.rubidium.ui.settings.permissionShape
+import com.shabab.rubidium.ui.settings.permissionRowHue
+import com.shabab.rubidium.ui.settings.permissionRowIcon
+import com.shabab.rubidium.ui.settings.permissionRowShape
 
 @Composable
 fun WelcomeOnboardingPage(modifier: Modifier = Modifier) {
@@ -303,16 +305,26 @@ fun NameOnboardingPage(
 @Composable
 fun PermissionsOnboardingPage(
     preferences: InstrumentPreferences,
-    onTogglePermission: (AppPermissionKind, Boolean) -> Unit,
-    onGrantAll: () -> Unit,
+    rows: List<PermissionRowState> = emptyList(),
+    onGrantRow: (PermissionRowState) -> Unit = {},
+    onGrantAll: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = RubidiumTheme.colors
     val spacing = RubidiumTheme.spacing
     val typography = RubidiumTheme.typography
 
-    val grantedCount = AppPermissionKind.entries.count { preferences.isPermissionGranted(it) }
-    val allGranted = grantedCount == AppPermissionKind.entries.size
+    // W10.6 — the primer shows the same live rows as the Settings
+    // center. Empty (previews) falls back to the stored flags.
+    val liveRows = rows.ifEmpty {
+        buildPermissionRows(
+            specialGranted = { kind -> preferences.isPermissionGranted(kind) },
+            runtimeGranted = { false },
+            canInstallUnknownApps = false
+        )
+    }
+    val grantedCount = liveRows.count { it.granted }
+    val allGranted = liveRows.isNotEmpty() && grantedCount == liveRows.size
 
     LazyColumn(
         modifier = modifier,
@@ -340,27 +352,27 @@ fun PermissionsOnboardingPage(
             }
         }
 
-        items(AppPermissionKind.entries, key = { it.name }) { kind ->
-            val granted = preferences.isPermissionGranted(kind)
-            val hue = permissionHue(kind)
-            val icon = permissionIcon(kind)
+        items(liveRows, key = { it.id }) { row ->
+            val granted = row.granted
+            val hue = permissionRowHue(row)
+            val icon = permissionRowIcon(row)
 
             ListRow(
-                title = kind.title,
-                subtitle = kind.whyNeeded,
+                title = row.title,
+                subtitle = row.description,
                 icon = icon,
-                shape = permissionShape(kind),
+                shape = permissionRowShape(row),
                 hue = hue,
-                testTag = "onboarding_perm_card_${kind.name.lowercase()}",
-                onClick = { onTogglePermission(kind, granted) },
+                testTag = "onboarding_perm_card_${row.id}",
+                onClick = { if (!granted) onGrantRow(row) },
                 trailingContent = {
                     SignalDot(color = if (granted) colors.cleanHue else colors.warn)
                     Spacer(Modifier.width(spacing.sm))
                     Chip(
-                        label = if (granted) "Granted" else "Allow",
+                        label = if (granted) "Granted" else row.grantLabel,
                         selected = granted,
-                        testTag = "onboarding_perm_btn_${kind.name.lowercase()}",
-                        onClick = { onTogglePermission(kind, granted) }
+                        testTag = "onboarding_perm_btn_${row.id}",
+                        onClick = { if (!granted) onGrantRow(row) }
                     )
                 }
             )

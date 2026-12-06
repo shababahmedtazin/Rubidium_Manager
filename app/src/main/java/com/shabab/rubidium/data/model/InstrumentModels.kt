@@ -172,6 +172,14 @@ data class InstrumentPreferences(
     val deviceNameOverride: String = "",
     val systemUiOverride: String = "",
     val simulatedAvailability: SimulatedAvailability = SimulatedAvailability.AVAILABLE,
+    /** Battery monitor foreground service running (writes Room samples). */
+    val batteryMonitorEnabled: Boolean = false,
+    /** Sound meter calibration offset, dB (W5.6, persisted, -20..+20). */
+    val soundMeterCalibrationOffsetDb: Float = 0f,
+    /** Speed-test provider id, "ndt7" or "cloudflare" (W6.6; unknown ids fall back to NDT7). */
+    val speedTestProviderId: String = "ndt7",
+    /** The speed-test data disclosure was shown and accepted once (W6.6). */
+    val speedTestDisclosureShown: Boolean = false,
     val recentToolIds: List<String> = emptyList()
 ) {
     fun isPermissionGranted(kind: AppPermissionKind): Boolean = when (kind) {

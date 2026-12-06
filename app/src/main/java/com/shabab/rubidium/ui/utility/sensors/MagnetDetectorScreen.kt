@@ -92,8 +92,10 @@ fun MagnetDetectorScreen(
         context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
 
-    var rawUt by remember { mutableFloatStateOf(46f) }
-    var baselineUt by rememberSaveable { mutableFloatStateOf(0f) }
+    // W4.6 — rawUt is null until the first real sample: the numeral must
+    // never show an invented number (the old code started at 46 µT).
+    var rawUt by remember { mutableStateOf<Float?>(null) }
+    var baselineUt by rememberSaveable { mutableStateOf<Float?>(null) }
     var peakUt by remember { mutableFloatStateOf(0f) }
     var beepEnabled by rememberSaveable { mutableStateOf(false) }
     var showLoading by remember(isLoadingOverride) { mutableStateOf(isLoadingOverride) }
@@ -111,7 +113,7 @@ fun MagnetDetectorScreen(
                 val z = event.values[2]
                 val mag = sqrt(x * x + y * y + z * z)
                 rawUt = mag
-                val relative = abs(mag - baselineUt)
+                val relative = abs(mag - (baselineUt ?: 0f))
                 if (relative > peakUt) peakUt = relative
             }
         }
@@ -127,7 +129,7 @@ fun MagnetDetectorScreen(
         }
     }
 
-    val displayUt = abs(rawUt - baselineUt)
+    val displayUt = rawUt?.let { raw -> abs(raw - (baselineUt ?: 0f)) } ?: 0f
     val latestDisplayUt by rememberUpdatedState(displayUt)
 
     val stopBeep: () -> Unit = {
@@ -166,11 +168,21 @@ fun MagnetDetectorScreen(
     }
 
     val accent = colors.hardwareHue
-    val reportText = remember(displayUt, baselineUt, peakUt) {
+    val reportText = remember(displayUt, baselineUt, peakUt, rawUt) {
         buildString {
             appendLine("Rubidium · Magnet Detector")
-            appendLine(String.format(Locale.US, "Field strength: %.1f µT (Baseline %.1f µT)", displayUt, baselineUt))
-            appendLine(String.format(Locale.US, "Peak: %.1f µT", peakUt))
+            if (rawUt == null) {
+                appendLine("Field strength: no sample yet")
+            } else {
+                appendLine(
+                    String.format(
+                        Locale.US, "Field strength: %.1f µT (Baseline %s)",
+                        displayUt,
+                        baselineUt?.let { String.format(Locale.US, "%.1f µT", it) } ?: "none"
+                    )
+                )
+                appendLine(String.format(Locale.US, "Peak: %.1f µT", peakUt))
+            }
         }
     }
 
@@ -205,7 +217,7 @@ fun MagnetDetectorScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     LabPill(
-                        text = if (baselineUt > 0f) "Zeroed" else "Absolute",
+                        text = if (baselineUt != null) "Zeroed" else "Absolute",
                         hue = colors.ink,
                         testTag = "magnet_mode_pill"
                     )
@@ -228,17 +240,22 @@ fun MagnetDetectorScreen(
                 )
                 Spacer(Modifier.height(spacing.xs))
                 Text(
-                    text = String.format(
-                        Locale.US,
-                        "Peak %.1f µT · Earth ambient ~25–65 µT",
-                        peakUt.coerceAtLeast(displayUt)
-                    ),
+                    text = if (rawUt == null) {
+                        "Waiting for sensor…"
+                    } else {
+                        String.format(
+                            Locale.US,
+                            "Peak %.1f µT · Earth ambient ~25–65 µT",
+                            peakUt.coerceAtLeast(displayUt)
+                        )
+                    },
                     style = typography.label,
                     color = colors.mutedOn(accent, fg)
                 )
                 Spacer(Modifier.height(spacing.md))
                 SegBar(
-                    progress = (displayUt / 250f).coerceIn(0f, 1f),
+                    // W4.6 — bar scale 0–200 µT (was /250).
+                    progress = (displayUt / 200f).coerceIn(0f, 1f),
                     hue = colors.ink,
                     trackColor = colors.surface.copy(alpha = 0.45f),
                     modifier = Modifier.testTag("magnet_strength_bar")
@@ -256,23 +273,27 @@ fun MagnetDetectorScreen(
                         text = "Zero baseline",
                         testTag = "magnet_zero_btn",
                         variant = InkButtonVariant.INK,
+                        // W4.6 — disabled until the first real sample.
+                        enabled = rawUt != null,
                         onClick = {
                             triggerHaptic(false)
                             baselineUt = rawUt
                             peakUt = 0f
-                            onShowSnackbar(String.format(Locale.US, "Zeroed at %.1f µT", rawUt))
+                            onShowSnackbar(String.format(Locale.US, "Zeroed at %.1f µT", rawUt ?: 0f))
                         },
                         modifier = Modifier.weight(1f)
                     )
-                    if (baselineUt > 0f) {
+                    if (baselineUt != null) {
                         InkButton(
                             text = "Reset",
                             testTag = "magnet_reset_zero_btn",
                             variant = InkButtonVariant.QUIET,
                             onClick = {
                                 triggerHaptic(false)
-                                baselineUt = 0f
-                                peakUt = rawUt
+                                baselineUt = null
+                                // W4.6 — peak restarts at 0, not at the
+                                // current raw value.
+                                peakUt = 0f
                             },
                             modifier = Modifier.weight(1f)
                         )
