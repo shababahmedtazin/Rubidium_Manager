@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
@@ -488,7 +489,7 @@ fun BatteryHealthScreen(
                     .border(
                         width = 1.dp,
                         color = if (capacityError != null) colors.danger else colors.plate,
-                        shape = RubidiumTheme.radii.inner
+                        shape = RoundedCornerShape(RubidiumTheme.radii.inner)
                     )
                     .padding(spacing.md),
                 decorationBox = { innerTextField ->

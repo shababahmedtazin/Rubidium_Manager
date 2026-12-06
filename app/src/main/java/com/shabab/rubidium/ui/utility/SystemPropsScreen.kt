@@ -339,11 +339,11 @@ fun SystemPropsScreen(
                         .fillMaxWidth()
                         .combinedClickable(
                             onClick = {
-                                copyLabTextToClipboard(context, "$key=$value")
+                                copyLabTextToClipboard(context, key, "$key=$value")
                                 onShowSnackbar("Copied $key")
                             },
                             onLongClick = {
-                                copyLabTextToClipboard(context, value)
+                                copyLabTextToClipboard(context, key, value)
                                 onShowSnackbar("Copied value")
                             }
                         )
