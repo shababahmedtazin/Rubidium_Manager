@@ -221,7 +221,7 @@ fun SystemPropsScreen(
                     Text(
                         text = "Serial, IMEI, MAC and similar values are hidden " +
                             "until you switch this on.",
-                        style = typography.caption,
+                        style = typography.label,
                         color = colors.muted
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(spacing.sm)) {
@@ -253,7 +253,7 @@ fun SystemPropsScreen(
                             text = "${snapshots.size} saved snapshot(s) — " +
                                 "pick one to compare against the live values, " +
                                 "or two to compare them with each other.",
-                            style = typography.caption,
+                            style = typography.label,
                             color = colors.muted
                         )
                     }
@@ -348,7 +348,7 @@ fun SystemPropsScreen(
                             }
                         )
                         .padding(spacing.xs),
-                    verticalArrangement = Arrangement.spacedBy(spacing.xxs)
+                    verticalArrangement = Arrangement.spacedBy(spacing.xs)
                 ) {
                     Text(
                         text = key,
@@ -429,7 +429,7 @@ fun SystemPropsScreen(
             Text(
                 text = "Saves all ${props.size} properties to this phone. " +
                     "You can rename it later from the snapshot list.",
-                style = typography.caption,
+                style = typography.label,
                 color = colors.muted
             )
         }
@@ -531,7 +531,7 @@ fun SystemPropsScreen(
                             )
                             Text(
                                 text = "${snap.propCount} properties",
-                                style = typography.caption,
+                                style = typography.label,
                                 color = colors.muted
                             )
                         }
@@ -584,7 +584,7 @@ private fun DiffSection(
         if (changes.size > 50) {
             Text(
                 text = "…and ${changes.size - 50} more (share the diff for the full list)",
-                style = typography.caption,
+                style = typography.label,
                 color = colors.muted
             )
         }

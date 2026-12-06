@@ -40,6 +40,8 @@ import com.shabab.rubidium.domain.Formatters
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.Dialog
 import com.shabab.rubidium.ui.design.tokens.RubidiumColorTokens
+import com.shabab.rubidium.ui.design.tokens.RubidiumSpacingTokens
+import com.shabab.rubidium.ui.design.tokens.RubidiumTypographyTokens
 import com.shabab.rubidium.ui.design.components.EmptyState
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
@@ -174,7 +176,10 @@ fun DebloaterScreen(
         } else {
             debloaterContentItems(
                 uiState = uiState,
-                viewModel = viewModel
+                viewModel = viewModel,
+                colors = colors,
+                spacing = spacing,
+                typography = typography
             )
         }
     }
@@ -259,7 +264,10 @@ fun DebloaterScreen(
 
 private fun LazyListScope.debloaterContentItems(
     uiState: DebloaterUiState,
-    viewModel: DebloaterViewModel
+    viewModel: DebloaterViewModel,
+    colors: RubidiumColorTokens,
+    spacing: RubidiumSpacingTokens,
+    typography: RubidiumTypographyTokens
 ) {
     // Computed fresh each composition: the option lists are tiny
     // (2 tabs, 3 filters), so no remember is needed — and these
@@ -276,19 +284,21 @@ private fun LazyListScope.debloaterContentItems(
     }
 
     when (uiState.selectedTab) {
-        DebloatTab.APPS -> debloaterAppsItems(uiState, viewModel)
-        DebloatTab.HISTORY -> debloaterHistoryItems(uiState, viewModel)
+        DebloatTab.APPS -> debloaterAppsItems(uiState, viewModel, colors, spacing, typography)
+        DebloatTab.HISTORY -> debloaterHistoryItems(uiState, viewModel, colors, spacing, typography)
     }
 }
 
 private fun LazyListScope.debloaterAppsItems(
     uiState: DebloaterUiState,
-    viewModel: DebloaterViewModel
+    viewModel: DebloaterViewModel,
+    // Theme tokens are passed in: these helpers are plain LazyListScope
+    // functions, not @Composable, so RubidiumTheme.* getters (which are
+    // @Composable) cannot be read here.
+    colors: RubidiumColorTokens,
+    spacing: RubidiumSpacingTokens,
+    typography: RubidiumTypographyTokens
 ) {
-    val colors = RubidiumTheme.colors
-    val spacing = RubidiumTheme.spacing
-    val typography = RubidiumTheme.typography
-
     item(key = "debloater_search") {
         OutlinedTextField(
             value = uiState.searchQuery,
@@ -525,12 +535,14 @@ private fun safetyPillColor(row: DebloatRow, colors: RubidiumColorTokens): Color
 
 private fun LazyListScope.debloaterHistoryItems(
     uiState: DebloaterUiState,
-    viewModel: DebloaterViewModel
+    viewModel: DebloaterViewModel,
+    // Theme tokens are passed in: these helpers are plain LazyListScope
+    // functions, not @Composable, so RubidiumTheme.* getters (which are
+    // @Composable) cannot be read here.
+    colors: RubidiumColorTokens,
+    spacing: RubidiumSpacingTokens,
+    typography: RubidiumTypographyTokens
 ) {
-    val colors = RubidiumTheme.colors
-    val spacing = RubidiumTheme.spacing
-    val typography = RubidiumTheme.typography
-
     if (uiState.history.isEmpty()) {
         item(key = "debloater_history_empty") {
             EmptyState(

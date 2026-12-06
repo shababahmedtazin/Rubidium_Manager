@@ -191,8 +191,11 @@ class FakeUsedPhoneRepository(
             existingToday.copy(
                 endLevelPct = (existingToday.endLevelPct + 3).coerceAtMost(98),
                 chargeSessions = existingToday.chargeSessions + 1,
-                cyclesAdded = ((existingToday.cyclesAdded + 0.14f) * 100f).roundToInt() / 100f,
-                maxTempC = (existingToday.maxTempC + 0.4f).coerceAtMost(40.5f)
+                // Null stays null: a missing cycle count / max temp is
+                // never replaced with a guessed 0 (see
+                // BatteryDailyLogEntry).
+                cyclesAdded = existingToday.cyclesAdded?.let { ((it + 0.14f) * 100f).roundToInt() / 100f },
+                maxTempC = existingToday.maxTempC?.let { (it + 0.4f).coerceAtMost(40.5f) }
             )
         } else {
             BatteryDailyLogEntry(
@@ -209,7 +212,11 @@ class FakeUsedPhoneRepository(
             )
         }
         val updatedEntries = listOf(newEntry) + current.entries.filterNot { it.dateLabel == "Today" }
-        val updatedTrend = current.trend30dMah.dropLast(1) + newEntry.estimatedCapacityMah.toFloat()
+        // No estimated capacity yet (null until ≥ 2 valid sessions):
+        // keep the trend unchanged instead of inventing a 0 mAh point.
+        val updatedTrend = newEntry.estimatedCapacityMah?.let {
+            current.trend30dMah.dropLast(1) + it.toFloat()
+        } ?: current.trend30dMah
         batteryLogState.value = current.copy(
             lastSnapshotLabel = "Today · Just now",
             trend30dMah = updatedTrend,

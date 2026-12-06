@@ -3,8 +3,6 @@ package com.shabab.rubidium.ui.lab.tests
 import android.app.ActivityManager
 import android.content.Context
 import android.os.StatFs
-import android.system.Os
-import android.system.OsConstants
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -559,11 +557,13 @@ internal fun executeStorageBenchmarkBlocking(
             val readStartNs = System.nanoTime()
             var totalRead = 0L
             FileInputStream(tempFile).use { fis ->
-                // Drop the page cache for this file so the read measures the
-                // storage, not RAM. If the call is unavailable, say so.
-                val fadviseOk = runCatching {
-                    Os.posix_fadvise(fis.fd, 0, 0, OsConstants.POSIX_FADV_DONTNEED)
-                }.isSuccess
+                // Drop the page cache for this file so the read measures
+                // the storage, not RAM. posix_fadvise is NOT in the
+                // public SDK (android.system.Os has no such method and
+                // OsConstants has no POSIX_FADV_* constants), so the
+                // cache cannot be dropped — say so and flag the read
+                // as possibly cache-assisted.
+                val fadviseOk = false
                 if (!fadviseOk) readMayIncludeCache = true
                 while (true) {
                     if (shouldStop()) {

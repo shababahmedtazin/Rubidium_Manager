@@ -112,7 +112,7 @@ private fun rememberScreenshotBitmap(contentUri: String, targetSizePx: Int): Bit
             }.getOrNull() ?: runCatching {
                 val source = ImageDecoder.createSource(context.contentResolver, uri)
                 val decoded = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                    val scale = max(1, info.size.width / targetSizePx, info.size.height / targetSizePx)
+                    val scale = maxOf(1, info.size.width / targetSizePx, info.size.height / targetSizePx)
                     decoder.setTargetSize(info.size.width / scale, info.size.height / scale)
                 }
                 thumbnailCache.put(cacheKey, decoded)

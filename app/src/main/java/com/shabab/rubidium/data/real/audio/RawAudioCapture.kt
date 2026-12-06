@@ -28,22 +28,30 @@ import android.media.audiofx.NoiseSuppressor
 fun disableCaptureProcessingEffects(sessionId: Int) {
     // Create → disable → release: creating attaches the effect to the
     // session, setEnabled(false) turns it off, release detaches it.
+    // isAvailable() is a STATIC method on each effect class (there is
+    // no instance isAvailable property) — check it before creating.
     runCatching {
-        AutomaticGainControl.create(sessionId)?.apply {
-            if (isAvailable) setEnabled(false)
-            release()
+        if (AutomaticGainControl.isAvailable()) {
+            AutomaticGainControl.create(sessionId)?.apply {
+                setEnabled(false)
+                release()
+            }
         }
     }
     runCatching {
-        NoiseSuppressor.create(sessionId)?.apply {
-            if (isAvailable) setEnabled(false)
-            release()
+        if (NoiseSuppressor.isAvailable()) {
+            NoiseSuppressor.create(sessionId)?.apply {
+                setEnabled(false)
+                release()
+            }
         }
     }
     runCatching {
-        AcousticEchoCanceler.create(sessionId)?.apply {
-            if (isAvailable) setEnabled(false)
-            release()
+        if (AcousticEchoCanceler.isAvailable()) {
+            AcousticEchoCanceler.create(sessionId)?.apply {
+                setEnabled(false)
+                release()
+            }
         }
     }
 }

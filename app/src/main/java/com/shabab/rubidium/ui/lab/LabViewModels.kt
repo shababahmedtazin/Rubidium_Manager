@@ -425,7 +425,11 @@ class BatteryViewModel(
                 simulated
             } else {
                 val data = (telemetry as? ResourceState.Success)?.data
-                if (data != null && data.healthPercent < 0) LabAvailability.Limited else simulated
+                if (data != null && data.healthPercent < 0) {
+                    LabAvailability.Limited("Battery gauge does not report health, cycles or capacity.")
+                } else {
+                    simulated
+                }
             }
         }.stateIn(
             scope = viewModelScope,

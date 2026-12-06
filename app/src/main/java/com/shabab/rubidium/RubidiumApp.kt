@@ -310,6 +310,10 @@ private fun RubidiumShell(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    // The view-model factories and permission flows below use this
+    // Activity context (RubidiumApp's own `context` val is out of
+    // scope here — this is a separate composable).
+    val context = LocalContext.current
 
     // W9.2 — notification deep-link: navigate once, on top of the normal
     // start destination, so Back returns to the app's home instead of

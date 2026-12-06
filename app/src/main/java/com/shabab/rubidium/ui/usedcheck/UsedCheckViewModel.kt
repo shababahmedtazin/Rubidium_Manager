@@ -45,6 +45,7 @@ import com.shabab.rubidium.data.model.UsedCheckVerdictReport
 import com.shabab.rubidium.data.real.imei.BlacklistFailureReason
 import com.shabab.rubidium.data.real.imei.BlacklistResult
 import com.shabab.rubidium.data.real.imei.BlacklistStatus
+import com.shabab.rubidium.data.real.imei.CheckerResultRecord
 import com.shabab.rubidium.data.real.imei.ImeiLookupKeys
 import com.shabab.rubidium.data.real.imei.ImeiLookupKeysStore
 import com.shabab.rubidium.data.real.imei.ImeiOrgBlacklistProvider
@@ -306,7 +307,26 @@ class UsedCheckViewModel(
         _selectedCheckerId,
         officialResultFlow,
         blacklistStateFlow
-    ) { persisted, resume, suite, control, telemetry, modelLookup, selectedCheckerId, officialRecord, blacklistState ->
+    ) { args ->
+        // Typed combine overloads only cover 2–5 flows in
+        // kotlinx-coroutines 1.10.2 (verified against the published
+        // jar: no 6+-flow overload exists), so the 9-flow combine
+        // uses the vararg/array form with explicit casts — the same
+        // pattern FilesViewModel already uses for its 7-flow combine.
+        // The W10.3 note in docs/blockers.md claiming Gradle's
+        // coroutines has the overloads was wrong: CI run #4 failed
+        // with the identical error.
+        @Suppress("UNCHECKED_CAST")
+        val persisted = args[0] as UsedCheckPersistedState
+        val resume = args[1] as UsedCheckResumeSummary?
+        val suite = args[2] as HardwareTestSuiteState
+        @Suppress("UNCHECKED_CAST")
+        val control = args[3] as Triple<UsedCheckPhase, Boolean, File?>
+        val telemetry = args[4] as TelemetryBundle
+        val modelLookup = args[5] as ModelLookupUiState
+        val selectedCheckerId = args[6] as String
+        val officialRecord = args[7] as CheckerResultRecord?
+        val blacklistState = args[8] as BlacklistUiState
         val (requestedPhase, imeiRevealed, lastSavedFile) = control
         val steps = UsedCheckCatalog.stepsFor(persisted.mode)
         val stepIdx = persisted.currentStepIndex.coerceIn(0, steps.lastIndex)
@@ -636,14 +656,6 @@ class UsedCheckViewModel(
                 }
             }
             UsedCheckPhase.START -> false
-        }
-    }
-
-    fun openVerdict() {
-        viewModelScope.launch {
-            usedCheckRepository.finishToVerdict()
-            _phase.value = UsedCheckPhase.VERDICT
-            saveReportSnapshot()
         }
     }
 

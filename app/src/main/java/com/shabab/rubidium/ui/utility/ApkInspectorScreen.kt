@@ -465,7 +465,7 @@ fun ApkInspectorScreen(
                                                 )
                                                 Text(
                                                     text = perm.group,
-                                                    style = typography.caption,
+                                                    style = typography.label,
                                                     color = colors.muted
                                                 )
                                             }
@@ -589,7 +589,7 @@ private fun DefinitionRow(label: String, value: String) {
     Column {
         Text(
             text = label,
-            style = typography.caption,
+            style = typography.label,
             color = colors.muted
         )
         Text(

@@ -741,6 +741,7 @@ internal fun InputDeviceDetailSheet(
     val colors = RubidiumTheme.colors
     val spacing = RubidiumTheme.spacing
     val sizes = RubidiumTheme.sizes
+    val typography = RubidiumTheme.typography
     val triggerHaptic = rememberInstrumentHaptic()
 
     BackHandler(onBack = onDismiss)

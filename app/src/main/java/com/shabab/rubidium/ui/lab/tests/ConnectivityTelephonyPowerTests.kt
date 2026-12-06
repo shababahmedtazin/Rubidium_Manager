@@ -189,7 +189,8 @@ private suspend fun checkCellularOnlyHttp(cm: ConnectivityManager?): Pair<Boolea
                 runCatching { cm.unregisterNetworkCallback(callback) }
             }
             val requested = runCatching {
-                cm.requestNetwork(request, callback, CELLULAR_NETWORK_TIMEOUT_MS.toLong())
+                // The timeout overload takes an Int (ms), not a Long.
+                cm.requestNetwork(request, callback, CELLULAR_NETWORK_TIMEOUT_MS.toInt())
                 true
             }.getOrDefault(false)
             if (!requested && !finished) {

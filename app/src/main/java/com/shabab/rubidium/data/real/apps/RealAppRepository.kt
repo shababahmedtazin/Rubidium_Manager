@@ -915,8 +915,13 @@ class RealAppRepository(
             try {
                 emitAll(
                     workManager.getWorkInfoByIdFlow(workId).transformWhile { info ->
-                        emit(progressFromWorkInfo(info, packageNames.size))
-                        finished = info.state.isFinished
+                        // Null until WorkManager has the request in its
+                        // DB: emit nothing and keep waiting for the
+                        // first real WorkInfo instead of crashing.
+                        if (info != null) {
+                            emit(progressFromWorkInfo(info, packageNames.size))
+                            finished = info.state.isFinished
+                        }
                         !finished
                     }
                 )

@@ -277,7 +277,7 @@ class BatteryMonitorService : LifecycleService() {
         super.onDestroy()
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onBind(intent: Intent): IBinder? = null
 
     /** Builds one sample from the live reading and hands it to the engine. */
     private fun takeSample() {

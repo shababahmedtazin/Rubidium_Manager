@@ -136,7 +136,22 @@ class SettingsViewModel(
         identityState,
         imeiFlow,
         lookupKeysFlow
-    ) { prefs, showReset, showResetTests, identity, imeis, lookupKeys ->
+    ) { args ->
+        // Typed combine overloads only cover 2–5 flows in
+        // kotlinx-coroutines 1.10.2 (verified against the published
+        // jar: no 6+-flow overload exists), so the 6-flow combine
+        // uses the vararg/array form with explicit casts — the same
+        // pattern FilesViewModel already uses for its 7-flow combine.
+        // The W10.3 note in docs/blockers.md claiming Gradle's
+        // coroutines has the overloads was wrong: CI run #4 failed
+        // with the identical error.
+        @Suppress("UNCHECKED_CAST")
+        val prefs = args[0] as ResourceState<InstrumentPreferences>
+        val showReset = args[1] as Boolean
+        val showResetTests = args[2] as Boolean
+        val identity = args[3] as DeviceIdentitySnapshot?
+        val imeis = args[4] as ImeiData
+        val lookupKeys = args[5] as ImeiLookupKeys
         SettingsUiState(
             preferencesState = prefs,
             showResetDialog = showReset,

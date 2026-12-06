@@ -22,13 +22,10 @@ android {
   }
 
   // Standard release/debug signing (no AI Studio managed config).
+  // Debug uses AGP's default auto-generated debug keystore
+  // (~/.android/debug.keystore) — no keystore file is committed to
+  // this repo, so no custom debug signing config is defined here.
   signingConfigs {
-    create("debugConfig") {
-      storeFile = file("${rootDir}/debug.keystore")
-      storePassword = "android"
-      keyAlias = "androiddebugkey"
-      keyPassword = "android"
-    }
     // W10.6 — release signing PLACEHOLDER. A real release keystore
     // lives on Shabab's PC, never in this repo: set the env vars
     // before running assembleRelease there, e.g.
@@ -51,7 +48,9 @@ android {
 
   // Release must NOT sign with the debug keystore (Slice 0). A real release
   // keystore is a W10.6 / release-readiness decision; until then release
-  // builds are unsigned. Debug keeps the debug keystore.
+  // builds are unsigned. Debug uses AGP's default debug signing config
+  // (auto-generated ~/.android/debug.keystore), so no signingConfig is
+  // assigned to the debug build type.
   buildTypes {
     release {
       isCrunchPngs = false
@@ -63,9 +62,6 @@ android {
       isShrinkResources = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
-    debug {
-      signingConfig = signingConfigs.getByName("debugConfig")
-    }
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_11
@@ -74,6 +70,11 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+    // AGP 8+/9+ has the AIDL build feature OFF by default: without this,
+    // src/main/aidl is ignored and the generated IPrivilegedShell stub
+    // never exists, so Kotlin fails with "Unresolved reference
+    // 'IPrivilegedShell'" (CI run #4). Must stay enabled.
+    aidl = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {

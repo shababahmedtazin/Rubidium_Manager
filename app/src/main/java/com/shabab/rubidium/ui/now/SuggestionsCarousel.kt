@@ -38,6 +38,7 @@ import com.shabab.rubidium.ui.design.components.SectionHeader
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import java.io.IOException
 
 private val Context.suggestionSnoozeDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "rubidium_suggestion_snoozes"

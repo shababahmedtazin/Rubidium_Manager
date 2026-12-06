@@ -180,6 +180,11 @@ fun TestLiveScope.SpeakerTest() {
     // every Play tap; Play is blocked until the user raises it.
     var musicVolumeZero by remember { mutableStateOf(false) }
 
+    // Declared before checkMusicVolume: the local function reads it.
+    val audioManager = remember(context) {
+        context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+
     fun checkMusicVolume() {
         musicVolumeZero = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
     }
@@ -189,10 +194,6 @@ fun TestLiveScope.SpeakerTest() {
     val latestRoute by rememberUpdatedState(routeMode)
     val latestSignal by rememberUpdatedState(signalKind)
     val latestVolume by rememberUpdatedState(targetVolume)
-
-    val audioManager = remember(context) {
-        context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-    }
 
     val stopPlayback: () -> Unit = {
         playbackJob?.cancel()

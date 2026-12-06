@@ -179,9 +179,10 @@ class RealReportRepository(
                 // currentCoroutineContext() itself.
                 val jobContext = currentCoroutineContext()
                 FileOutputStream(file).use { out ->
-                    pageCount = PdfWriter.write(model, out) {
-                        jobContext.isActive
-                    }
+                    // onPage is not the last parameter (photos is), so
+                    // the cancellation lambda cannot be a trailing
+                    // lambda — pass it by name.
+                    pageCount = PdfWriter.write(model, out, onPage = { jobContext.isActive })
                 }
             } else {
                 file.writeText(renderText(model, format), Charsets.UTF_8)

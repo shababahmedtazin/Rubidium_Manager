@@ -745,9 +745,10 @@ fun TestLiveScope.UsbTest() {
         // W6.5 — NotSupported: no USB host feature and no USB_STATE
         // ever received. The button disappears as soon as a USB_STATE
         // broadcast arrives (the phone was plugged in after all).
-        val hasUsbHost = remember(context) {
-            context.packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST)
-        }
+        // Plain computation, not remember: this runs in the LazyColumn
+        // content lambda (a LazyListScope, not a @Composable context),
+        // and hasSystemFeature is a cheap cached PackageManager query.
+        val hasUsbHost = context.packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST)
         if (!hasUsbHost && !usbState.stickySeen) {
             item(key = "usb_not_supported") {
                 InkButton(

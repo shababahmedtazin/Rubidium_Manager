@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -487,7 +488,7 @@ fun BatteryHealthScreen(
                     .border(
                         width = 1.dp,
                         color = if (capacityError != null) colors.danger else colors.plate,
-                        shape = RubidiumTheme.radii.md
+                        shape = RubidiumTheme.radii.inner
                     )
                     .padding(spacing.md),
                 decorationBox = { innerTextField ->

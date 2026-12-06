@@ -738,6 +738,10 @@ fun PermissionsCenterCard(
 }
 
 /** W10.6 — row visuals by id; the four special rows reuse the old kind mapping. */
+// Called only from @Composable contexts (Settings rows, onboarding
+// permission rows), so reading the composable RubidiumTheme getters
+// here is legal.
+@Composable
 fun permissionRowHue(row: PermissionRowState): Color = when (row.id) {
     "special_usage_access" -> RubidiumTheme.colors.appsHue
     "special_all_files" -> RubidiumTheme.colors.filesHue

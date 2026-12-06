@@ -294,6 +294,7 @@ private fun ShizukuGuideCard(
     val spacing = RubidiumTheme.spacing
     val sizes = RubidiumTheme.sizes
     val typography = RubidiumTheme.typography
+    val radii = RubidiumTheme.radii
 
     val steps: List<String>
     val actionLabel: String?

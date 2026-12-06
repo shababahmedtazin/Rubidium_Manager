@@ -315,7 +315,6 @@ private fun BatterySessionCard(
                         )
                     }
                 }
-                }
                 Text(
                     text = detailSummary,
                     style = typography.label,
@@ -499,7 +498,7 @@ private fun HistorySwipeToDeleteRow(
                 text = "Delete",
                 style = typography.panelTitle,
                 color = colors.onHue(colors.danger),
-                modifier = Modifier.padding(end = spacing.lg)
+                modifier = Modifier.padding(end = spacing.gap)
             )
         }
         Box(

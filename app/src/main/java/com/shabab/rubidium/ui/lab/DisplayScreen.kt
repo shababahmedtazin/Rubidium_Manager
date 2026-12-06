@@ -35,8 +35,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asAndroidColorFilter
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.testTag
@@ -240,7 +241,11 @@ private fun CalibrationLivePreviewPanel(calibration: DisplayCalibration) {
         ColorMatrix(DisplayMath.buildCalibrationMatrix(calibration))
     }
     val renderEffect = remember(matrix) {
-        RenderEffect.createColorFilterEffect(ColorFilter.colorMatrix(matrix))
+        // Compose's RenderEffect has no color-filter factory: build
+        // the platform effect (API 31+, minSdk 31) and convert it.
+        android.graphics.RenderEffect.createColorFilterEffect(
+            ColorFilter.colorMatrix(matrix).asAndroidColorFilter()
+        ).asComposeRenderEffect()
     }
 
     val swatches = listOf(
@@ -506,7 +511,7 @@ private fun SystemBrightnessSection(
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-            verticalArrangement = Arrangement.spacedBy(spacing.sm)
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Chip(
                 label = "Auto",

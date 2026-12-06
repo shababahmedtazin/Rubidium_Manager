@@ -141,7 +141,7 @@ fun HiddenCodesScreen(
                         )
                         Text(
                             text = "Your phone: $manufacturer",
-                            style = typography.caption,
+                            style = typography.label,
                             color = colors.muted
                         )
                     }

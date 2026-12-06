@@ -60,6 +60,8 @@ import com.shabab.rubidium.ui.design.components.Plate
 import com.shabab.rubidium.ui.design.components.Segmented
 import com.shabab.rubidium.ui.design.components.ShapeTile
 import com.shabab.rubidium.ui.design.shapes.RubidiumShape
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private enum class TextViewerScale(val label: String) {
     COMPACT("12 sp"),
@@ -366,7 +368,7 @@ private fun DecodedImage(
 ) {
     var bitmap by remember(node.path) { mutableStateOf<android.graphics.Bitmap?>(null) }
     LaunchedEffect(node.path, maxWidthPx, maxHeightPx) {
-        bitmap = withContext(kotlinx.coroutines.Dispatchers.IO) {
+        bitmap = withContext(Dispatchers.IO) {
             decodeImageDownsampled(node.path, maxWidthPx, maxHeightPx)
         }
     }
