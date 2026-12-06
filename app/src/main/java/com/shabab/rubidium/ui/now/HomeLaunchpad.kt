@@ -164,7 +164,7 @@ fun HomeLaunchpadSection(
     val perfEntry = remember { ToolRegistry.byId("perf") }
 
     val liveSnapshot = (uiState.systemState as? ResourceState.Success)?.data
-    val initialCpu = liveSnapshot?.cpuLoadPercent ?: 26f
+    val initialCpu = liveSnapshot?.cpuFreqLoadPercent ?: 26f
     val initialTempC = liveSnapshot?.cpuTempC ?: 34.5f
     val initialHistory = liveSnapshot?.cpuHistory60s.orEmpty()
 

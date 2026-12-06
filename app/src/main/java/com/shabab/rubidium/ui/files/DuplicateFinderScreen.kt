@@ -39,7 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.model.DuplicateFilter
 import com.shabab.rubidium.data.model.DuplicateGroup
 import com.shabab.rubidium.data.model.FileType
@@ -265,6 +265,17 @@ fun DuplicateFinderScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        // W8.3 — the live folder being walked/hashed, so a
+                        // slow scan shows where it is instead of a bare count.
+                        if (scan.currentDir.isNotEmpty()) {
+                            Text(
+                                text = scan.currentDir,
+                                style = typography.label,
+                                color = fgSubtle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         InkButton(
                             text = stringResource(R.string.action_cancel),
                             testTag = "dup_scan_cancel_btn",
@@ -292,6 +303,24 @@ fun DuplicateFinderScreen(
                                 style = typography.label,
                                 color = fgSubtle
                             )
+                            // W8.3 — Limited chip: without all-files access
+                            // the scan only sees media, so say so plainly.
+                            if (uiState.limited) {
+                                Text(
+                                    text = "Limited — media files only. Grant all-files access in Settings to scan everything.",
+                                    style = typography.label,
+                                    color = colors.signalText
+                                )
+                            }
+                            // W8.3 — the last scan's persisted summary, so
+                            // the screen shows when the result is from.
+                            uiState.lastSummary?.let { summary ->
+                                Text(
+                                    text = "Last scan ${Formatters.formatDateTime(summary.scannedAtMs)} · ${summary.groups} groups · ${Formatters.formatBytes(summary.wastedBytes)} wasted",
+                                    style = typography.label,
+                                    color = fgSubtle
+                                )
+                            }
                         }
                         Segmented(
                             options = filterOptions,
@@ -336,7 +365,7 @@ fun DuplicateFinderScreen(
                         group = group,
                         shape = RubidiumShape.entries[idx % RubidiumShape.entries.size],
                         markedIds = uiState.markedForDeletionIds,
-                        onToggleFile = viewModel::toggleFileSelection,
+                        onToggleFile = { fileId -> viewModel.toggleFileSelection(group, fileId) },
                         onKeepBest = {
                             viewModel.applySmartSelect(group, SmartSelectRule.KEEP_BEST_FOLDER)
                         },

@@ -39,6 +39,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shabab.rubidium.data.UtilityRepository
 import com.shabab.rubidium.data.model.StepLedStatus
 import com.shabab.rubidium.data.model.UsedCheckMode
 import com.shabab.rubidium.data.model.UsedCheckStepDef
@@ -71,7 +72,9 @@ fun UsedCheckScreen(
     onOpenSpecCheck: () -> Unit,
     onOpenConditionReport: () -> Unit,
     onShowSnackbar: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** W10.4 — the real utility repository for the charger dialog. Null = preview fallback. */
+    utilityRepository: UtilityRepository? = null
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val activeSession by viewModel.activeTestSession.collectAsStateWithLifecycle()
@@ -279,7 +282,8 @@ fun UsedCheckScreen(
                                 uiState = uiState,
                                 onSetStatus = viewModel::setCheckStatus,
                                 onRunChargeCheckItem = viewModel::launchSingleItemTest,
-                                onShowMessage = onShowSnackbar
+                                onShowMessage = onShowSnackbar,
+                                utilityRepository = utilityRepository
                             )
                             com.shabab.rubidium.data.model.UsedCheckStepKind.CAMERAS_FLASH -> CamerasAndFlashStepBody(
                                 step = uiState.activeStep,
@@ -323,6 +327,10 @@ fun UsedCheckScreen(
                             onOpenAddImeiSheet = { showAddImeiSheet = true },
                             onUpdateBoxImei = viewModel::updateBoxImeiInput,
                             onOpenCheckersSheet = { showCheckersSheet = true },
+                            onLookupModel = viewModel::lookupModel,
+                            onSelectChecker = viewModel::selectChecker,
+                            onSelectOfficialResult = viewModel::selectOfficialResult,
+                            onRunBlacklistCheck = viewModel::runBlacklistCheck,
                             onAttachPhotoUri = viewModel::attachPhotoUri,
                             onRemovePhotoUri = viewModel::removePhotoUri,
                             onRunChargeTest = {

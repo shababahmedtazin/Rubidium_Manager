@@ -1,5 +1,6 @@
 package com.shabab.rubidium.ui.lab
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -34,7 +35,13 @@ import com.shabab.rubidium.data.model.TimeInStateBaseline
 import com.shabab.rubidium.data.model.UsbPortMode
 import com.shabab.rubidium.data.model.UsbTelemetry
 import com.shabab.rubidium.data.model.WifiTelemetry
+import com.shabab.rubidium.data.real.report.GeneratedReport
+import com.shabab.rubidium.data.real.report.ReportHistoryEntry
+import com.shabab.rubidium.data.real.report.ReportModel
+import com.shabab.rubidium.data.real.report.ReportRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -44,6 +51,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 
 data class LabHubUiState(
     val modulesState: ResourceState<List<LabModuleSpec>> = ResourceState.Loading,
@@ -146,10 +154,14 @@ class LabHubViewModel(
 class LabModuleViewModel(
     val moduleId: String,
     private val labRepository: LabRepository,
-    private val imeiStore: ImeiStore? = null
+    private val imeiStore: ImeiStore? = null,
+    // W10.6 — the Settings monitoring interval is the module's initial
+    // rate; the per-module picker (setSamplingRate) can still override
+    // it for that screen.
+    initialRate: LabSamplingRate = LabSamplingRate.S_1
 ) : ViewModel() {
 
-    private val _samplingRate = MutableStateFlow(LabSamplingRate.S_1)
+    private val _samplingRate = MutableStateFlow(initialRate)
     val samplingRate: StateFlow<LabSamplingRate> = _samplingRate.asStateFlow()
 
     private val _isPaused = MutableStateFlow(false)
@@ -509,11 +521,12 @@ class LabModuleViewModel(
     class Factory(
         private val moduleId: String,
         private val labRepository: LabRepository,
-        private val imeiStore: ImeiStore? = null
+        private val imeiStore: ImeiStore? = null,
+        private val initialRate: LabSamplingRate = LabSamplingRate.S_1
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return LabModuleViewModel(moduleId, labRepository, imeiStore) as T
+            return LabModuleViewModel(moduleId, labRepository, imeiStore, initialRate) as T
         }
     }
 }
@@ -651,12 +664,33 @@ data class ReportBuilderUiState(
     val selectedIds: Set<String> = emptySet(),
     val format: LabReportFormat = LabReportFormat.TEXT,
     val includeSensitive: Boolean = false,
-    val showPreviewSheet: Boolean = false
+    val showPreviewSheet: Boolean = false,
+    val generation: ReportGeneration = ReportGeneration.Idle,
+    val preview: ReportPreview? = null,
+    val history: List<ReportHistoryEntry> = emptyList(),
+    /** File produced for Share/Save, waiting for the CreateDocument result (Save flow). */
+    val pendingSave: GeneratedReport? = null
 )
+
+/** Generation progress for the (potentially all-19-modules) report build. */
+sealed interface ReportGeneration {
+    data object Idle : ReportGeneration
+    data class Working(val progress: Float) : ReportGeneration
+    data object Done : ReportGeneration
+    data class Failed(val message: String) : ReportGeneration
+}
+
+/** What the Preview Sheet shows for the selected format. */
+sealed interface ReportPreview {
+    data class Text(val content: String, val format: LabReportFormat) : ReportPreview
+    data class Html(val content: String) : ReportPreview
+    data class Pdf(val file: File, val pageCount: Int) : ReportPreview
+}
 
 class ReportBuilderViewModel(
     private val preselectedIds: List<String>,
-    private val labRepository: LabRepository
+    private val labRepository: LabRepository,
+    private val reportRepository: ReportRepository
 ) : ViewModel() {
 
     private var initializedSelection = false
@@ -664,14 +698,36 @@ class ReportBuilderViewModel(
     private val formatFlow = MutableStateFlow(LabReportFormat.TEXT)
     private val includeSensitiveFlow = MutableStateFlow(false)
     private val showPreviewFlow = MutableStateFlow(false)
+    private val generationFlow = MutableStateFlow<ReportGeneration>(ReportGeneration.Idle)
+    private val previewFlow = MutableStateFlow<ReportPreview?>(null)
+    private val pendingSaveFlow = MutableStateFlow<GeneratedReport?>(null)
+
+    /** Last built model + the (selection, format, sensitive) key it was built for. */
+    private var lastModel: ReportModel? = null
+    private var lastModelKey: Triple<Set<String>, LabReportFormat, Boolean>? = null
+    private var generationJob: Job? = null
 
     val uiState: StateFlow<ReportBuilderUiState> = combine(
         labRepository.observeHubModules(),
         selectedIdsFlow,
         formatFlow,
         includeSensitiveFlow,
-        showPreviewFlow
-    ) { modulesState, selected, format, sensitive, showPreview ->
+        showPreviewFlow,
+        generationFlow,
+        previewFlow,
+        reportRepository.observeHistory(),
+        pendingSaveFlow
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val modulesState = values[0] as ResourceState<List<LabModuleSpec>>
+        val selected = values[1] as Set<String>
+        val format = values[2] as LabReportFormat
+        val sensitive = values[3] as Boolean
+        val showPreview = values[4] as Boolean
+        val generation = values[5] as ReportGeneration
+        val preview = values[6] as ReportPreview?
+        val history = values[7] as List<ReportHistoryEntry>
+        val pendingSave = values[8] as GeneratedReport?
         val modules = (modulesState as? ResourceState.Success)?.data.orEmpty()
         if (!initializedSelection && modules.isNotEmpty()) {
             initializedSelection = true
@@ -689,7 +745,11 @@ class ReportBuilderViewModel(
             selectedIds = selected,
             format = format,
             includeSensitive = sensitive,
-            showPreviewSheet = showPreview
+            showPreviewSheet = showPreview,
+            generation = generation,
+            preview = preview,
+            history = history,
+            pendingSave = pendingSave
         )
     }.stateIn(
         scope = viewModelScope,
@@ -722,6 +782,126 @@ class ReportBuilderViewModel(
 
     fun setShowPreview(show: Boolean) {
         showPreviewFlow.value = show
+        if (!show) previewFlow.value = null
+    }
+
+    /**
+     * Builds (or reuses) the model for the current selection, in hub
+     * order. Reused only when selection + format + sensitive switch
+     * are unchanged since the last build.
+     */
+    private suspend fun ensureModel(): ReportModel {
+        val modules = (uiState.value.modulesState as? ResourceState.Success)?.data.orEmpty()
+        val orderedIds = modules.map { it.id }.filter { it in selectedIdsFlow.value }
+        val key = Triple(orderedIds.toSet(), formatFlow.value, includeSensitiveFlow.value)
+        val cached = lastModel
+        if (cached != null && lastModelKey == key) return cached
+        val model = reportRepository.buildModel(
+            moduleIds = orderedIds,
+            includeSensitive = includeSensitiveFlow.value,
+            onProgress = { progress ->
+                generationFlow.value = ReportGeneration.Working(progress)
+            }
+        )
+        lastModel = model
+        lastModelKey = key
+        return model
+    }
+
+    private fun launchGeneration(block: suspend () -> Unit) {
+        generationJob?.cancel()
+        generationJob = viewModelScope.launch {
+            generationFlow.value = ReportGeneration.Working(0f)
+            try {
+                block()
+                generationFlow.value = ReportGeneration.Done
+            } catch (e: CancellationException) {
+                generationFlow.value = ReportGeneration.Idle
+                throw e
+            } catch (e: Exception) {
+                generationFlow.value = ReportGeneration.Failed(
+                    e.message ?: "Report generation failed"
+                )
+            }
+        }
+    }
+
+    fun cancelGeneration() {
+        generationJob?.cancel()
+        generationFlow.value = ReportGeneration.Idle
+    }
+
+    /** Preview Sheet content for the selected format (PDF renders a real file). */
+    fun generatePreview() {
+        launchGeneration {
+            val model = ensureModel()
+            previewFlow.value = when (formatFlow.value) {
+                LabReportFormat.TEXT, LabReportFormat.JSON ->
+                    ReportPreview.Text(reportRepository.renderText(model, formatFlow.value), formatFlow.value)
+                LabReportFormat.HTML ->
+                    ReportPreview.Html(reportRepository.renderText(model, formatFlow.value))
+                LabReportFormat.PDF -> {
+                    val file = reportRepository.writeFile(model, LabReportFormat.PDF)
+                    ReportPreview.Pdf(file.file, file.pageCount ?: 0)
+                }
+            }
+            showPreviewFlow.value = true
+        }
+    }
+
+    /** Copy: text/JSON as themselves; HTML/PDF copy the text rendering. */
+    fun copyReport(onResult: (String, Boolean) -> Unit) {
+        launchGeneration {
+            val model = ensureModel()
+            val text = reportRepository.renderText(model, formatFlow.value)
+            onResult(text, includeSensitiveFlow.value)
+        }
+    }
+
+    /** Share: writes the real file, records history, hands the FileProvider URI to the screen. */
+    fun shareReport(onResult: (Uri, String) -> Unit) {
+        launchGeneration {
+            val model = ensureModel()
+            val generated = reportRepository.writeFile(model, formatFlow.value)
+            reportRepository.recordHistory(generated, model)
+            onResult(reportRepository.shareUri(generated.file), formatFlow.value.mimeType)
+        }
+    }
+
+    /** Save step 1: writes the file and arms the CreateDocument launcher (screen launches it). */
+    fun requestSave(onReady: (String) -> Unit) {
+        launchGeneration {
+            val model = ensureModel()
+            val generated = reportRepository.writeFile(model, formatFlow.value)
+            pendingSaveFlow.value = generated
+            onReady(formatFlow.value.mimeType)
+        }
+    }
+
+    /** Save step 2: the CreateDocument URI came back — copy the file there and record history. */
+    fun completeSave(uri: Uri, onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            val pending = pendingSaveFlow.value
+            pendingSaveFlow.value = null
+            if (pending == null) {
+                onDone("Nothing to save — generate the report first")
+                return@launch
+            }
+            runCatching {
+                val bytes = reportRepository.saveToUri(pending.file, uri)
+                val model = lastModel
+                if (model != null) reportRepository.recordHistory(pending, model)
+                onDone("Saved ${formatFlow.value.label} report (${bytes} bytes)")
+            }.onFailure { e ->
+                onDone("Save failed: ${e.message ?: "could not write file"}")
+            }
+        }
+    }
+
+    fun deleteHistory(entry: ReportHistoryEntry) {
+        viewModelScope.launch {
+            runCatching { reportRepository.deleteHistory(entry) }
+        }
     }
 
     fun buildReport(modules: List<LabModuleSpec>): String =
@@ -740,11 +920,12 @@ class ReportBuilderViewModel(
 
     class Factory(
         private val preselectedIds: List<String>,
-        private val labRepository: LabRepository
+        private val labRepository: LabRepository,
+        private val reportRepository: ReportRepository
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return ReportBuilderViewModel(preselectedIds, labRepository) as T
+            return ReportBuilderViewModel(preselectedIds, labRepository, reportRepository) as T
         }
     }
 }

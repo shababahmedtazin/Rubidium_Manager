@@ -33,16 +33,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.model.DisplayCalibration
 import com.shabab.rubidium.data.model.DisplayPanelInfo
 import com.shabab.rubidium.data.model.DisplayPreset
 import com.shabab.rubidium.data.model.DisplayTestPattern
+import com.shabab.rubidium.data.model.SystemBrightnessState
+import com.shabab.rubidium.data.real.display.DisplayMath
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.Chip
 import com.shabab.rubidium.ui.design.components.DefinitionGrid
@@ -61,7 +68,6 @@ import com.shabab.rubidium.ui.design.components.ShapeTile
 import com.shabab.rubidium.ui.design.modifiers.toolSharedBounds
 import com.shabab.rubidium.ui.design.shapes.RubidiumShape
 import com.shabab.rubidium.ui.design.tokens.DisplayTestColorTokens
-import kotlin.math.pow
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -90,7 +96,7 @@ fun DisplayScreen(
     LaunchedEffect(initialSection) {
         when (initialSection?.uppercase()) {
             "CALIBRATION" -> listState.scrollToItem(2)
-            "TESTS" -> listState.scrollToItem(3)
+            "TESTS" -> listState.scrollToItem(4)
         }
     }
 
@@ -158,12 +164,20 @@ fun DisplayScreen(
         item(key = "display_calibration") {
             CalibrationSection(
                 calibration = uiState.calibration,
-                hasWriteSettingsPermission = hasWriteSettingsPermission,
-                onRequestWriteSettingsPermission = onRequestWriteSettingsPermission,
                 onApplyPreset = viewModel::applyPreset,
                 onUpdate = viewModel::updateCalibration,
                 onOpenSave = viewModel::openSaveDialog,
                 onReset = viewModel::resetCalibration
+            )
+        }
+
+        item(key = "display_system_brightness") {
+            SystemBrightnessSection(
+                brightness = uiState.brightness,
+                hasWriteSettingsPermission = hasWriteSettingsPermission,
+                onRequestWriteSettingsPermission = onRequestWriteSettingsPermission,
+                onSetBrightness = viewModel::setSystemBrightness,
+                onSetAuto = viewModel::setSystemBrightnessAuto
             )
         }
 
@@ -218,48 +232,30 @@ private fun CalibrationLivePreviewPanel(calibration: DisplayCalibration) {
     val sizes = RubidiumTheme.sizes
     val typography = RubidiumTheme.typography
 
-    val adjustColor: (Color) -> Color = { src ->
-        val luma = 0.299f * src.red + 0.587f * src.green + 0.114f * src.blue
-        val satFactor = 0.35f + calibration.saturation * 1.15f
-        var r = luma + (src.red - luma) * satFactor
-        var g = luma + (src.green - luma) * satFactor
-        var b = luma + (src.blue - luma) * satFactor
-
-        val warmShift = (calibration.warmth - 0.3f) * 0.25f
-        r += warmShift + (calibration.redTint - 0.5f) * 0.35f
-        g += (calibration.greenTint - 0.5f) * 0.35f
-        b -= warmShift - (calibration.blueTint - 0.5f) * 0.35f
-
-        val gammaExp = 0.7f + calibration.gamma * 0.6f
-        val bright = 0.45f + calibration.brightness * 0.65f
-        val contrastFactor = 0.65f + calibration.contrast * 0.7f
-        fun curve(c: Float): Float {
-            val clamped = c.coerceIn(0f, 1f).pow(gammaExp)
-            return ((clamped - 0.5f) * contrastFactor + 0.5f) * bright
-        }
-        Color(
-            red = curve(r).coerceIn(0f, 1f),
-            green = curve(g).coerceIn(0f, 1f),
-            blue = curve(b).coerceIn(0f, 1f),
-            alpha = 1f
-        )
+    // W4.3 — the preview is the calibration matrix itself, applied as a
+    // ColorMatrix RenderEffect over the whole panel (API 31+, minSdk 31),
+    // instead of the old per-channel approximation. Sliders feed
+    // DisplayMath.buildCalibrationMatrix; identity at default values.
+    val matrix = remember(calibration) {
+        ColorMatrix(DisplayMath.buildCalibrationMatrix(calibration))
+    }
+    val renderEffect = remember(matrix) {
+        RenderEffect.createColorFilterEffect(ColorFilter.colorMatrix(matrix))
     }
 
-    val swatches = remember(calibration, colors) {
-        listOf(
-            adjustColor(colors.appsHue),
-            adjustColor(colors.hardwareHue),
-            adjustColor(colors.cleanHue),
-            adjustColor(colors.filesHue),
-            adjustColor(colors.signal),
-            adjustColor(colors.ink)
-        )
-    }
-    val previewFill = adjustColor(colors.surface)
+    val swatches = listOf(
+        colors.appsHue,
+        colors.hardwareHue,
+        colors.cleanHue,
+        colors.filesHue,
+        colors.signal,
+        colors.ink
+    )
 
     Panel(
-        hue = previewFill,
-        testTag = "display_live_preview_panel"
+        hue = colors.surface,
+        testTag = "display_live_preview_panel",
+        modifier = Modifier.graphicsLayer { this.renderEffect = renderEffect }
     ) {
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -269,14 +265,14 @@ private fun CalibrationLivePreviewPanel(calibration: DisplayCalibration) {
             Text(
                 text = "Live Calibration Preview",
                 style = typography.panelTitle,
-                color = adjustColor(colors.ink),
+                color = colors.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = calibration.savedAtLabel,
                 style = typography.label,
-                color = adjustColor(colors.muted)
+                color = colors.muted
             )
         }
 
@@ -312,8 +308,10 @@ private fun CalibrationLivePreviewPanel(calibration: DisplayCalibration) {
             val steps = 8
             for (i in 0 until steps) {
                 val t = i / (steps - 1).toFloat()
-                val stepColor = adjustColor(
-                    lerp(DisplayTestColorTokens.pureBlack, DisplayTestColorTokens.pureWhite, t)
+                val stepColor = lerp(
+                    DisplayTestColorTokens.pureBlack,
+                    DisplayTestColorTokens.pureWhite,
+                    t
                 )
                 Box(
                     modifier = Modifier
@@ -331,8 +329,6 @@ private fun CalibrationLivePreviewPanel(calibration: DisplayCalibration) {
 @Composable
 private fun CalibrationSection(
     calibration: DisplayCalibration,
-    hasWriteSettingsPermission: Boolean,
-    onRequestWriteSettingsPermission: (() -> Unit)?,
     onApplyPreset: (DisplayPreset) -> Unit,
     onUpdate: ((DisplayCalibration) -> DisplayCalibration) -> Unit,
     onOpenSave: () -> Unit,
@@ -348,6 +344,17 @@ private fun CalibrationSection(
             title = "Color Calibration",
             actionLabel = calibration.savedProfileName,
             actionColor = colors.ink
+        )
+        Spacer(Modifier.height(spacing.xs))
+        // W4.3 — preview-only banner: Android gives apps no API to change
+        // system colours, so these sliders shape the preview card above
+        // and are saved as a profile — they never touch the system panel.
+        Text(
+            text = "Preview only — Android doesn't let apps change system colours. " +
+                "These sliders shape the preview above and save as a profile.",
+            style = typography.label,
+            color = colors.muted,
+            modifier = Modifier.testTag("display_preview_only_text")
         )
         Spacer(Modifier.height(spacing.md))
 
@@ -436,19 +443,6 @@ private fun CalibrationSection(
 
         Spacer(Modifier.height(spacing.gap))
 
-        if (!hasWriteSettingsPermission && onRequestWriteSettingsPermission != null) {
-            NeedsAccessRow(
-                permissionTitle = "Modify system settings",
-                reason = "Required to apply display warmth and brightness profiles system-wide.",
-                worksWithoutIt = "Live in-app calibration preview and presets work locally.",
-                onGrant = onRequestWriteSettingsPermission,
-                accentColor = accent,
-                testTag = "display_write_settings_needs_access",
-                grantTestTag = "display_write_settings_grant_btn"
-            )
-            Spacer(Modifier.height(spacing.md))
-        }
-
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(spacing.md),
@@ -469,6 +463,89 @@ private fun CalibrationSection(
                 onClick = onOpenSave
             )
         }
+    }
+}
+
+@Composable
+private fun SystemBrightnessSection(
+    brightness: SystemBrightnessState,
+    hasWriteSettingsPermission: Boolean,
+    onRequestWriteSettingsPermission: (() -> Unit)?,
+    onSetBrightness: (Int) -> Unit,
+    onSetAuto: (Boolean) -> Unit
+) {
+    val colors = RubidiumTheme.colors
+    val spacing = RubidiumTheme.spacing
+    val typography = RubidiumTheme.typography
+    val accent = colors.hardwareHue
+
+    Panel(testTag = "display_system_brightness_card") {
+        SectionHeader(title = "System Brightness")
+        Spacer(Modifier.height(spacing.xs))
+        Text(
+            text = "The real screen brightness — this one does change the system. " +
+                "Auto mode lets the light sensor decide; moving the slider switches to Manual.",
+            style = typography.label,
+            color = colors.muted
+        )
+        Spacer(Modifier.height(spacing.gap))
+
+        if (!brightness.canWrite && onRequestWriteSettingsPermission != null) {
+            NeedsAccessRow(
+                permissionTitle = "Modify system settings",
+                reason = "Required to change the system brightness from the app.",
+                worksWithoutIt = "The current brightness is still shown live; the slider stays read-only.",
+                onGrant = onRequestWriteSettingsPermission,
+                accentColor = accent,
+                testTag = "display_write_settings_needs_access",
+                grantTestTag = "display_write_settings_grant_btn"
+            )
+            Spacer(Modifier.height(spacing.md))
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+            verticalArrangement = Arrangement.spacedBy(spacing.sm)
+        ) {
+            Chip(
+                label = "Auto",
+                selected = brightness.auto,
+                onClick = { onSetAuto(true) },
+                testTag = "display_brightness_mode_auto"
+            )
+            Chip(
+                label = "Manual",
+                selected = !brightness.auto,
+                onClick = { onSetAuto(false) },
+                testTag = "display_brightness_mode_manual"
+            )
+        }
+
+        Spacer(Modifier.height(spacing.gap))
+
+        CalibrationSliderRow(
+            label = "Brightness",
+            value = brightness.brightness01,
+            accentColor = accent,
+            testTag = "slider_system_brightness",
+            onValueChange = { v ->
+                onSetBrightness((v * 255f).roundToInt().coerceIn(0, 255))
+            }
+        )
+        Spacer(Modifier.height(spacing.xs))
+        Text(
+            text = if (brightness.brightness255 < 0) {
+                "System brightness unreadable · ${if (brightness.auto) "Auto" else "Manual"}"
+            } else {
+                "System ${brightness.brightness255} / 255 " +
+                    "(${(brightness.brightness01 * 100f).roundToInt()}%) · " +
+                    if (brightness.auto) "Auto" else "Manual"
+            },
+            style = typography.label,
+            color = colors.muted,
+            modifier = Modifier.testTag("display_system_brightness_value")
+        )
     }
 }
 

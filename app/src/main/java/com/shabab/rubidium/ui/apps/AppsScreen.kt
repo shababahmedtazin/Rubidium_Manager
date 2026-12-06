@@ -1,6 +1,11 @@
 package com.shabab.rubidium.ui.apps
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -35,14 +40,17 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.model.AppChipFilter
 import com.shabab.rubidium.data.model.AppScopeTab
 import com.shabab.rubidium.data.model.ResourceState
@@ -64,6 +72,7 @@ import com.shabab.rubidium.ui.design.components.SectionHeader
 import com.shabab.rubidium.ui.design.components.Segmented
 import com.shabab.rubidium.ui.design.components.SignalDot
 import com.shabab.rubidium.ui.design.components.StateContainer
+import com.shabab.rubidium.ui.design.lab.InfoSheet
 import com.shabab.rubidium.ui.design.modifiers.controlOutline
 import com.shabab.rubidium.ui.design.modifiers.toolSharedBounds
 import com.shabab.rubidium.ui.design.tokens.wcagContrastRatio
@@ -82,7 +91,9 @@ fun AppsScreen(
     onShowUndoSnackbar: (message: String, actionLabel: String, onAction: () -> Unit) -> Unit,
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
-    onOpenAppAnalyzer: () -> Unit = {}
+    onOpenAppAnalyzer: () -> Unit = {},
+    /** W7.1 — opens the usage-access explainer (PermissionRationale). */
+    onRequestUsagePermission: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = RubidiumTheme.colors
@@ -93,6 +104,20 @@ fun AppsScreen(
     val motion = RubidiumTheme.motion
     val scrollToTopEvents = LocalDockScrollToTopEvents.current
     val accent = colors.appsHue
+    val context = LocalContext.current
+
+    // W7.4 — the system uninstall dialog (ACTION_DELETE + EXTRA_RETURN_RESULT).
+    // The ViewModel queues packages one at a time; this remembers which
+    // package the open dialog is for so its result advances the queue.
+    var pendingSystemUninstall by remember { mutableStateOf<String?>(null) }
+    val uninstallLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        pendingSystemUninstall?.let { pkg ->
+            viewModel.onSystemUninstallResult(pkg, result.resultCode == Activity.RESULT_OK)
+        }
+        pendingSystemUninstall = null
+    }
 
     LaunchedEffect(scrollToTopEvents, listState, motion.isReducedMotion) {
         scrollToTopEvents?.collect { section ->
@@ -147,6 +172,55 @@ fun AppsScreen(
                 ) { viewModel.undoUninstall(event.token) }
                 is AppsEvent.OpenBackupWithPackages -> onOpenBackupRestore(event.packages)
                 AppsEvent.NavigateBackFromDeletedDetail -> Unit
+                // W7.4 — one system dialog at a time; its result advances the queue.
+                is AppsEvent.RequestSystemUninstall -> {
+                    pendingSystemUninstall = event.packageName
+                    runCatching {
+                        uninstallLauncher.launch(
+                            Intent(
+                                Intent.ACTION_DELETE,
+                                Uri.fromParts("package", event.packageName, null)
+                            ).putExtra(Intent.EXTRA_RETURN_RESULT, true)
+                        )
+                    }.onFailure {
+                        pendingSystemUninstall = null
+                        viewModel.onSystemUninstallResult(event.packageName, false)
+                    }
+                }
+                // W7.4 — share the prepared APK file(s) via the chooser.
+                is AppsEvent.ShareApks -> {
+                    runCatching {
+                        val intent = if (event.uris.size == 1) {
+                            Intent(Intent.ACTION_SEND).apply {
+                                type = "application/vnd.android.package-archive"
+                                putExtra(Intent.EXTRA_STREAM, event.uris.first())
+                            }
+                        } else {
+                            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                type = "application/vnd.android.package-archive"
+                                putParcelableArrayListExtra(
+                                    Intent.EXTRA_STREAM,
+                                    ArrayList(event.uris)
+                                )
+                            }
+                        }.apply {
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        val title = if (event.fileNames.size == 1) {
+                            "Share ${event.fileNames.first()}"
+                        } else {
+                            "Share ${event.fileNames.size} APKs"
+                        }
+                        context.startActivity(Intent.createChooser(intent, title))
+                    }.onFailure {
+                        onShowSnackbar("Could not share APK")
+                    }
+                }
+                // W7.4 — a cancel stops the queue; Continue resumes it.
+                is AppsEvent.UninstallCancelled -> onShowUndoSnackbar(
+                    "Uninstall cancelled — ${event.remainingCount} remaining",
+                    "Continue"
+                ) { viewModel.resumeUninstallQueue() }
             }
         }
     }
@@ -279,6 +353,33 @@ fun AppsScreen(
             }
         }
 
+        // W7.1 — without usage access only APK sizes are known. The banner
+        // says so and offers the grant flow instead of implying full sizes.
+        if (!uiState.usageAccessGranted) {
+            item(key = "apps_usage_banner") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Sizes show APK only — grant usage access for full storage, battery and data.",
+                        style = typography.label,
+                        color = colors.muted,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(spacing.sm))
+                    InkButton(
+                        text = "Grant access",
+                        testTag = "apps_grant_usage_btn",
+                        variant = InkButtonVariant.QUIET,
+                        compact = true,
+                        onClick = onRequestUsagePermission
+                    )
+                }
+            }
+        }
+
         // Section Header / Sort trigger
         item(key = "apps_list_header") {
             Spacer(Modifier.height(spacing.xs))
@@ -288,6 +389,29 @@ fun AppsScreen(
                 onActionClick = { viewModel.setShowSortSheet(true) },
                 actionColor = accent
             )
+        }
+
+        // W7.4 — live progress for the system-uninstall queue and for large
+        // APK copies (>50 MB). Both are transient; they disappear when done.
+        uiState.uninstallProgress?.let { (done, total) ->
+            item(key = "apps_uninstall_progress") {
+                Text(
+                    text = "Uninstalling ${done + 1} of $total…",
+                    style = typography.body,
+                    color = colors.muted,
+                    modifier = Modifier.padding(top = spacing.xs)
+                )
+            }
+        }
+        uiState.shareProgress?.let { (label, fraction) ->
+            item(key = "apps_share_progress") {
+                Text(
+                    text = "Preparing $label… ${(fraction * 100).toInt()}%",
+                    style = typography.body,
+                    color = colors.muted,
+                    modifier = Modifier.padding(top = spacing.xs)
+                )
+            }
         }
 
         when (val state = uiState.appsState) {
@@ -333,7 +457,9 @@ fun AppsScreen(
                             onSwipeLaunch = { viewModel.launchApp(app.packageName) },
                             onSwipeUninstall = {
                                 viewModel.requestUninstall(setOf(app.packageName))
-                            }
+                            },
+                            loadIcon = viewModel::loadAppIcon,
+                            showApkOnlyLabel = !uiState.usageAccessGranted
                         )
                     }
                 }
@@ -425,5 +551,27 @@ fun AppsScreen(
                 onDismiss = viewModel::dismissUninstallDialog
             )
         }
+    }
+
+    // W7.4 — split-APK warning before sharing (base only won't install alone).
+    uiState.pendingShareSplits?.let { info ->
+        AppShareSplitDialog(
+            splitCounts = info.splitCounts,
+            onShareBase = viewModel::confirmShareBase,
+            onBackupAllParts = {
+                viewModel.dismissShareSplitDialog()
+                viewModel.backupPackages(info.targets)
+            },
+            onDismiss = viewModel::dismissShareSplitDialog
+        )
+    }
+
+    // W7.1 — explainer/info sheet for gated usage-data chips.
+    uiState.infoSheet?.let { (title, body) ->
+        InfoSheet(
+            title = title,
+            explanation = body,
+            onDismiss = viewModel::dismissInfoSheet
+        )
     }
 }

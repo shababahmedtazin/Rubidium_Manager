@@ -48,7 +48,9 @@ data class TrialMeasurement(
     val baselineHpa: Float,
     val peakHpa: Float,
     val riseHpa: Float,
-    val sampleCount: Int
+    val sampleCount: Int,
+    /** Std dev of the (re-)baseline this trial was measured against. */
+    val baselineStdDevHpa: Float = 0f
 )
 
 data class WaterTestResult(
@@ -57,6 +59,8 @@ data class WaterTestResult(
     val trials: List<TrialMeasurement>,
     val averageRiseHpa: Float,
     val maxRiseHpa: Float,
+    /** Median trial rise — the verdict is judged on this, not the average. */
+    val medianRiseHpa: Float,
     val verdict: WaterTestVerdict,
     val ipRating: IpRatingOption,
     val measuredAtMillis: Long,
@@ -85,19 +89,52 @@ object WaterTestEngine {
         return mean to sqrt(variance).toFloat()
     }
 
+    /** Median (middle value; average of the two middles for even counts). */
+    fun median(samples: List<Float>): Float {
+        if (samples.isEmpty()) return 0f
+        val sorted = samples.sorted()
+        val mid = sorted.size / 2
+        return if (sorted.size % 2 == 1) {
+            sorted[mid]
+        } else {
+            (sorted[mid - 1] + sorted[mid]) / 2f
+        }
+    }
+
+    /**
+     * Trailing moving average (window [WaterTestConfig.MOVING_AVERAGE_WINDOW]):
+     * each output point averages the current and previous window−1 samples,
+     * so the output has the same length as the input. Smooths barometer
+     * noise before the peak is read.
+     */
+    fun movingAverage(samples: List<Float>, window: Int = WaterTestConfig.MOVING_AVERAGE_WINDOW): List<Float> {
+        if (samples.isEmpty() || window <= 1) return samples
+        return samples.mapIndexed { idx, _ ->
+            val from = (idx - window + 1).coerceAtLeast(0)
+            samples.subList(from, idx + 1).average().toFloat()
+        }
+    }
+
+    /**
+     * W4.7 — trial rise is read from the 5-sample moving average, not the
+     * raw max, so a single noisy sample cannot fake a seal.
+     */
     fun buildTrialMeasurement(
         trialNumber: Int,
         baselineHpa: Float,
-        samples: List<Float>
+        samples: List<Float>,
+        baselineStdDevHpa: Float = 0f
     ): TrialMeasurement {
-        val peak = samples.maxOrNull() ?: baselineHpa
+        val smoothed = movingAverage(samples)
+        val peak = smoothed.maxOrNull() ?: baselineHpa
         val rise = (peak - baselineHpa).coerceAtLeast(0f)
         return TrialMeasurement(
             trialNumber = trialNumber,
             baselineHpa = baselineHpa,
             peakHpa = peak,
             riseHpa = rise,
-            sampleCount = samples.size
+            sampleCount = samples.size,
+            baselineStdDevHpa = baselineStdDevHpa
         )
     }
 
@@ -111,9 +148,10 @@ object WaterTestEngine {
     ): WaterTestResult {
         val avgRise = if (trials.isEmpty()) 0f else trials.map { it.riseHpa }.average().toFloat()
         val maxRise = trials.maxOfOrNull { it.riseHpa } ?: 0f
+        val medianRise = median(trials.map { it.riseHpa })
         val verdict = evaluateVerdict(
             trials = trials,
-            averageRiseHpa = avgRise,
+            medianRiseHpa = medianRise,
             baselineStdDevHpa = baselineStdDevHpa
         )
         return WaterTestResult(
@@ -122,6 +160,7 @@ object WaterTestEngine {
             trials = trials,
             averageRiseHpa = avgRise,
             maxRiseHpa = maxRise,
+            medianRiseHpa = medianRise,
             verdict = verdict,
             ipRating = ipRating,
             measuredAtMillis = measuredAtMillis,
@@ -129,9 +168,18 @@ object WaterTestEngine {
         )
     }
 
+    /**
+     * W4.7 verdict, judged on the median trial rise:
+     * - median ≥ MINIMUM_INTACT_RISE_HPA → SEAL_INTACT
+     * - median < WEAK_RATIO × MINIMUM_INTACT_RISE_HPA → WEAK_RESPONSE
+     * - anything between → INCONCLUSIVE ("press harder and retry")
+     * Disqualifiers (checked first): too few trials/samples, no genuine
+     * press at all, noisy baseline (initial or any trial re-baseline), or
+     * inconsistent trials (max/min rise ratio > INCONSISTENT_RATIO).
+     */
     fun evaluateVerdict(
         trials: List<TrialMeasurement>,
-        averageRiseHpa: Float,
+        medianRiseHpa: Float,
         baselineStdDevHpa: Float = 0f
     ): WaterTestVerdict {
         val enoughTrials = trials.size >= WaterTestConfig.REQUIRED_TRIALS_COUNT
@@ -141,18 +189,27 @@ object WaterTestEngine {
         if (!enoughTrials || !sufficientSamples) {
             return WaterTestVerdict.INCONCLUSIVE
         }
-        if (baselineStdDevHpa > WaterTestConfig.MAX_BASELINE_DRIFT_STD_HPA &&
-            averageRiseHpa < WaterTestConfig.MINIMUM_INTACT_RISE_HPA
+        if (activePressCount == 0) {
+            return WaterTestVerdict.INCONCLUSIVE
+        }
+        if (baselineStdDevHpa > WaterTestConfig.NOISE_STD_MAX_HPA ||
+            trials.any { it.baselineStdDevHpa > WaterTestConfig.NOISE_STD_MAX_HPA }
         ) {
             return WaterTestVerdict.INCONCLUSIVE
         }
-        if (averageRiseHpa >= WaterTestConfig.MINIMUM_INTACT_RISE_HPA) {
-            return WaterTestVerdict.SEAL_INTACT
-        }
-        if (activePressCount == 0 || averageRiseHpa < WaterTestConfig.WEAK_RESPONSE_RISE_HPA) {
+        val minRise = trials.minOf { it.riseHpa }
+        val maxRise = trials.maxOf { it.riseHpa }
+        val inconsistent = minRise <= 0f || maxRise / minRise > WaterTestConfig.INCONSISTENT_RATIO
+        if (inconsistent) {
             return WaterTestVerdict.INCONCLUSIVE
         }
-        return WaterTestVerdict.WEAK_RESPONSE
+        if (medianRiseHpa >= WaterTestConfig.MINIMUM_INTACT_RISE_HPA) {
+            return WaterTestVerdict.SEAL_INTACT
+        }
+        if (medianRiseHpa < WaterTestConfig.WEAK_RATIO * WaterTestConfig.MINIMUM_INTACT_RISE_HPA) {
+            return WaterTestVerdict.WEAK_RESPONSE
+        }
+        return WaterTestVerdict.INCONCLUSIVE
     }
 
     fun formatDateTime(millis: Long): String {
@@ -236,6 +293,7 @@ object WaterTestExporter {
         appendLine("Reported IP Rating: ${result.ipRating.label}")
         appendLine("Verdict: ${result.verdict.label}")
         appendLine(String.format(Locale.US, "Average rise: +%.3f hPa", result.averageRiseHpa))
+        appendLine(String.format(Locale.US, "Median rise: +%.3f hPa (verdict judged on median)", result.medianRiseHpa))
         appendLine(String.format(Locale.US, "Baseline pressure: %.2f hPa (std %.3f hPa)", result.baselineHpa, result.baselineStdDevHpa))
         result.trials.forEach { t ->
             appendLine(

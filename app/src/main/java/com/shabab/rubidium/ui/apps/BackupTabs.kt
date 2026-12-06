@@ -27,12 +27,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import com.shabab.rubidium.data.model.AppBackupRecord
-import com.shabab.rubidium.data.model.BackupDestination
 import com.shabab.rubidium.data.model.BackupFrequency
 import com.shabab.rubidium.data.model.ResourceState
 import com.shabab.rubidium.domain.Formatters
 import com.shabab.rubidium.ui.design.RubidiumTheme
-import com.shabab.rubidium.ui.design.components.Chip
 import com.shabab.rubidium.ui.design.components.EmptyState
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
@@ -50,7 +48,7 @@ internal fun LazyListScope.backupTabItems(
     onSelectAllOrClear: () -> Unit,
     onSetApkOnly: (Boolean) -> Unit,
     onSetIncludeSplits: (Boolean) -> Unit,
-    onSelectDestination: (BackupDestination) -> Unit,
+    onChooseFolder: () -> Unit,
     onRetry: () -> Unit
 ) {
     if (uiState.appsState !is ResourceState.Success) {
@@ -113,22 +111,55 @@ internal fun LazyListScope.backupTabItems(
             }
 
             Spacer(Modifier.height(spacing.gap))
-            Text("Destination", style = typography.label, color = colors.muted)
+            // W10.2 — the backup destination is a real folder now (SAF
+            // tree, or a plain path with all-files access), not the
+            // old Internal/SD/Cloud chips. The chip shows the folder
+            // name; "Choose folder" opens the system folder picker.
+            Text("Backup folder", style = typography.label, color = colors.muted)
             Spacer(Modifier.height(spacing.sm))
-            FlowRow(
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-                verticalArrangement = Arrangement.spacedBy(spacing.sm)
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                BackupDestination.entries.forEach { dest ->
-                    Chip(
-                        label = dest.label,
-                        selected = uiState.destination == dest,
-                        onClick = { onSelectDestination(dest) },
-                        testTag = "backup_dest_${dest.name.lowercase()}",
-                        leadingDotColor = accent
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (uiState.destination.hasDestination) {
+                            uiState.destination.displayName
+                        } else {
+                            "No folder chosen"
+                        },
+                        style = typography.panelTitle,
+                        color = if (uiState.destination.hasDestination) {
+                            colors.ink
+                        } else {
+                            colors.muted
+                        }
+                    )
+                    Text(
+                        text = uiState.destinationError
+                            ?: if (uiState.destination.hasDestination) {
+                                "APKs + manifest.json go here"
+                            } else {
+                                "Suggested: Documents/RubidiumBackups"
+                            },
+                        style = typography.label,
+                        color = if (uiState.destinationError != null) {
+                            colors.danger
+                        } else {
+                            colors.muted
+                        }
                     )
                 }
+                Spacer(Modifier.width(spacing.sm))
+                InkButton(
+                    text = "Choose folder",
+                    testTag = "backup_choose_folder_btn",
+                    variant = InkButtonVariant.QUIET,
+                    hue = accent,
+                    compact = true,
+                    onClick = onChooseFolder
+                )
             }
         }
     }
@@ -195,7 +226,10 @@ internal fun LazyListScope.restoreTabItems(
     onShare: (AppBackupRecord) -> Unit,
     onScheduleEnabled: (Boolean) -> Unit,
     onScheduleFrequency: (BackupFrequency) -> Unit,
-    onScheduleDestination: (BackupDestination) -> Unit,
+    onScheduleKeepLastVersions: (Int) -> Unit,
+    onScheduleScopeAll: (Boolean) -> Unit,
+    onScheduleRequireWifi: (Boolean) -> Unit,
+    onScheduleRequireCharging: (Boolean) -> Unit,
     onSwitchToBackup: () -> Unit,
     onRetry: () -> Unit
 ) {
@@ -220,7 +254,12 @@ internal fun LazyListScope.restoreTabItems(
                     )
                     Text(
                         text = if (uiState.schedule.enabled) {
-                            "${uiState.schedule.frequency.label} to ${uiState.schedule.destination.label}"
+                            "${uiState.schedule.frequency.label} · " +
+                                if (uiState.destination.hasDestination) {
+                                    "to ${uiState.destination.displayName}"
+                                } else {
+                                    "no folder chosen yet"
+                                }
                         } else {
                             "Scheduled vault archiving paused"
                         },
@@ -245,20 +284,126 @@ internal fun LazyListScope.restoreTabItems(
                 testTagPrefix = "auto_backup_freq"
             )
             Spacer(Modifier.height(spacing.md))
-            FlowRow(
+            // W10.2 — the schedule writes to the same folder picked on
+            // the Backup tab (no separate Internal/SD/Cloud choice);
+            // keep-last-N, scope and constraints are the new rows.
+            Text(
+                text = if (uiState.destination.hasDestination) {
+                    "Backups go to ${uiState.destination.displayName}"
+                } else {
+                    "Pick a backup folder on the Backup tab first"
+                },
+                style = typography.label,
+                color = colors.muted
+            )
+            Spacer(Modifier.height(spacing.md))
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-                verticalArrangement = Arrangement.spacedBy(spacing.sm)
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                BackupDestination.entries.forEach { dest ->
-                    Chip(
-                        label = dest.label,
-                        selected = uiState.schedule.destination == dest,
-                        onClick = { onScheduleDestination(dest) },
-                        testTag = "schedule_dest_${dest.name.lowercase()}",
-                        leadingDotColor = accent
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Keep last versions", style = typography.panelTitle, color = colors.ink)
+                    Text(
+                        text = "Older versions are pruned after each run",
+                        style = typography.label,
+                        color = colors.muted
                     )
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    InkButton(
+                        text = "−",
+                        testTag = "auto_backup_keep_minus_btn",
+                        variant = InkButtonVariant.QUIET,
+                        hue = accent,
+                        compact = true,
+                        enabled = uiState.schedule.keepLastVersions > 1,
+                        onClick = {
+                            onScheduleKeepLastVersions(uiState.schedule.keepLastVersions - 1)
+                        }
+                    )
+                    Spacer(Modifier.width(spacing.xs))
+                    Text(
+                        text = "${uiState.schedule.keepLastVersions}",
+                        style = typography.panelTitle,
+                        color = colors.ink
+                    )
+                    Spacer(Modifier.width(spacing.xs))
+                    InkButton(
+                        text = "+",
+                        testTag = "auto_backup_keep_plus_btn",
+                        variant = InkButtonVariant.QUIET,
+                        hue = accent,
+                        compact = true,
+                        enabled = uiState.schedule.keepLastVersions < 10,
+                        onClick = {
+                            onScheduleKeepLastVersions(uiState.schedule.keepLastVersions + 1)
+                        }
+                    )
+                }
+            }
+            Spacer(Modifier.height(spacing.md))
+            Segmented(
+                options = listOf(true to "All user apps", false to "Selected apps"),
+                selected = uiState.schedule.scopeAll,
+                onSelect = onScheduleScopeAll,
+                testTagPrefix = "auto_backup_scope"
+            )
+            if (!uiState.schedule.scopeAll) {
+                Spacer(Modifier.height(spacing.sm))
+                Text(
+                    text = if (uiState.schedule.selectedPackages.isEmpty()) {
+                        "No apps selected — check apps on the Backup tab, then switch scope again"
+                    } else {
+                        "${uiState.schedule.selectedPackages.size} apps selected"
+                    },
+                    style = typography.label,
+                    color = colors.muted
+                )
+            }
+            Spacer(Modifier.height(spacing.md))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Wi-Fi only", style = typography.panelTitle, color = colors.ink)
+                    Text(
+                        text = "Wait for an unmetered network",
+                        style = typography.label,
+                        color = colors.muted
+                    )
+                }
+                InkSwitch(
+                    checked = uiState.schedule.requireWifi,
+                    onCheckedChange = onScheduleRequireWifi,
+                    testTag = "auto_backup_wifi_switch",
+                    onColor = accent,
+                    contentDescription = "Wi-Fi only"
+                )
+            }
+            Spacer(Modifier.height(spacing.md))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Only while charging", style = typography.panelTitle, color = colors.ink)
+                    Text(
+                        text = "Skip the run off-charger",
+                        style = typography.label,
+                        color = colors.muted
+                    )
+                }
+                InkSwitch(
+                    checked = uiState.schedule.requireCharging,
+                    onCheckedChange = onScheduleRequireCharging,
+                    testTag = "auto_backup_charging_switch",
+                    onColor = accent,
+                    contentDescription = "Only while charging"
+                )
             }
         }
     }
@@ -322,7 +467,7 @@ internal fun LazyListScope.restoreTabItems(
                                     color = colors.muted
                                 )
                                 Text(
-                                    text = "${Formatters.formatDateTime(record.backedUpMillis)} · ${record.destination.label}${if (record.includesSplits) " · Splits" else ""}",
+                                    text = "${Formatters.formatDateTime(record.backedUpMillis)} · ${record.folderName.ifEmpty { record.destination.label }}${if (record.includesSplits) " · Splits" else ""}",
                                     style = typography.label,
                                     color = colors.ink
                                 )

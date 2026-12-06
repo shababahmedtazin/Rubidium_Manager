@@ -45,7 +45,15 @@ enum class UsedCheckGrade(val label: String, val headline: String) {
 enum class BatteryVerdictTier(val pillLabel: String, val guidance: String) {
     GOOD("Good", "85%+ capacity — healthy daily endurance"),
     FAIR("Fair", "80–84% — ask for a discount equal to a replacement"),
-    REPLACE_SOON("Replace soon", "Under 80% — budget for an immediate battery swap")
+    REPLACE_SOON("Replace soon", "Under 80% — budget for an immediate battery swap"),
+    /**
+     * W10.4 — health is not estimable yet (fewer than 2 valid charge
+     * sessions, or no sysfs gauge read). A phone with no battery data
+     * must NOT grade as GOOD: the old code defaulted to 96% / 214
+     * cycles whenever telemetry was missing. Null health caps the
+     * buyer grade at C (see [UsedCheckConfig]).
+     */
+    NEEDS_TEST("Needs a charge test", "No health estimate yet — run the Charger tester to measure it")
 }
 
 enum class UsedCheckStepKind {
@@ -134,9 +142,13 @@ data class UsedCheckResumeSummary(
         }
 }
 
+/**
+ * W10.4 — health / cycles are nullable: null means "not estimable
+ * yet", never a guessed number. See [UsedCheckEngine].
+ */
 data class UsedCheckBatteryVerdict(
-    val healthPercent: Int,
-    val cycles: Int,
+    val healthPercent: Int?,
+    val cycles: Int?,
     val tier: BatteryVerdictTier,
     val ageReplacementNote: String
 )
@@ -170,13 +182,50 @@ data class BuyerReportDocument(
     val verdict: UsedCheckVerdictReport,
     val stepSummaries: List<BuyerReportStepLine>,
     val notes: String,
-    val attachedPhotoUris: List<String>
+    val attachedPhotoUris: List<String>,
+    /** W10.4 — per-item checklist lines (PASS/FAIL/SKIP words) for the PDF table. */
+    val checklistLines: List<BuyerReportStepLine> = emptyList(),
+    /** W10.4 — spec check rows for the PDF spec table. */
+    val specRows: List<SpecCheckRow> = emptyList()
 )
 
+@Serializable
 data class BuyerReportStepLine(
     val stepTitle: String,
     val statusLabel: String,
     val detail: String
+)
+
+/**
+ * W10.4 — the completed used-check report snapshot, persisted in
+ * DataStore (`used_check_report_json`) when the wizard reaches the
+ * verdict, so the Buyer's report is reproducible from the snapshot
+ * even after the live verdict inputs change. Health / cycles are
+ * nullable (unknown = not estimable, never a guessed number).
+ */
+@Serializable
+data class UsedCheckReportSnapshot(
+    val grade: String,
+    val gradeHeadline: String,
+    val dealBreakers: List<String> = emptyList(),
+    val negotiationPoints: List<String> = emptyList(),
+    val passCount: Int = 0,
+    val failCount: Int = 0,
+    val skipCount: Int = 0,
+    val untestedCount: Int = 0,
+    val batteryHealthPercent: Int? = null,
+    val batteryCycles: Int? = null,
+    val batteryTierLabel: String = "",
+    val specVerdictLabel: String = "",
+    val specDifferences: Int = 0,
+    val imeiMatched: Boolean = false,
+    val imeiChecked: Boolean = false,
+    val maskedImei: String = "",
+    val marketingName: String = "",
+    val modelCode: String = "",
+    val notes: String = "",
+    val generatedDateLabel: String = "",
+    val stepLines: List<BuyerReportStepLine> = emptyList()
 )
 
 object UsedCheckCatalog {
@@ -607,20 +656,12 @@ object UsedCheckCatalog {
 }
 
 object UsedCheckEvaluator {
-    fun evaluateBatteryVerdict(healthPercent: Int, cycles: Int): UsedCheckBatteryVerdict {
-        val tier = when {
-            healthPercent >= 85 -> BatteryVerdictTier.GOOD
-            healthPercent >= 80 -> BatteryVerdictTier.FAIR
-            else -> BatteryVerdictTier.REPLACE_SOON
-        }
-        return UsedCheckBatteryVerdict(
-            healthPercent = healthPercent,
-            cycles = cycles,
-            tier = tier,
-            ageReplacementNote = "Note: 100% health on an old phone may mean a replaced battery — verify repair signs."
-        )
-    }
-
+    // W10.4 — evaluateBatteryVerdict / evaluateBuyerVerdict are
+    // deleted: the grading engine is now the single pure
+    // UsedCheckEngine (data/model/UsedCheckEngine.kt), driven by the
+    // UsedCheckConfig table. The helpers below stay — stepLed feeds
+    // the step LEDs, compareImeis feeds the IMEI compare, and
+    // extractDigits is shared by both.
     fun stepLed(step: UsedCheckStepDef, statuses: Map<String, UsedCheckStatus>): StepLedStatus {
         val list = step.items.map { statuses[it.id] ?: UsedCheckStatus.UNTESTED }
         if (list.any { it == UsedCheckStatus.FAIL }) return StepLedStatus.FAIL
@@ -645,136 +686,6 @@ object UsedCheckEvaluator {
         }
     }
 
-    fun evaluateBuyerVerdict(
-        persisted: UsedCheckPersistedState,
-        savedImei1: String,
-        savedImei2: String,
-        batteryHealthPercent: Int,
-        batteryCycles: Int,
-        specDifferences: Int,
-        specMatched: Boolean
-    ): UsedCheckVerdictReport {
-        val statuses = persisted.buyingStatuses
-        val allItems = UsedCheckCatalog.buyingSteps.flatMap { it.items }
-        var passCount = 0
-        var failCount = 0
-        var skipCount = 0
-        var untestedCount = 0
-        allItems.forEach { item ->
-            when (statuses[item.id] ?: UsedCheckStatus.UNTESTED) {
-                UsedCheckStatus.PASS -> passCount++
-                UsedCheckStatus.FAIL -> failCount++
-                UsedCheckStatus.SKIPPED -> skipCount++
-                UsedCheckStatus.UNTESTED -> untestedCount++
-            }
-        }
-
-        val batteryVerdict = evaluateBatteryVerdict(batteryHealthPercent, batteryCycles)
-        val compareState = compareImeis(savedImei1, savedImei2, persisted.boxImeiInput)
-        val imeiStatus = statuses["buy_imei_match"] ?: UsedCheckStatus.UNTESTED
-        val imeiMatched = compareState == ImeiCompareState.MATCH ||
-            (compareState != ImeiCompareState.MISMATCH && imeiStatus == UsedCheckStatus.PASS)
-        val imeiChecked = imeiStatus != UsedCheckStatus.UNTESTED || compareState == ImeiCompareState.MATCH || compareState == ImeiCompareState.MISMATCH
-
-        val dealBreakers = mutableListOf<String>()
-        when {
-            compareState == ImeiCompareState.MISMATCH || imeiStatus == UsedCheckStatus.FAIL ->
-                dealBreakers += "IMEI mismatch between device and box/SIM tray"
-            !imeiChecked || imeiStatus == UsedCheckStatus.SKIPPED ->
-                dealBreakers += "IMEI not checked or skipped"
-        }
-        if (batteryHealthPercent < 75) {
-            dealBreakers += "Battery health is $batteryHealthPercent% (under 75% threshold)"
-        }
-        if (statuses["buy_body_swollen_battery"] == UsedCheckStatus.FAIL) {
-            dealBreakers += "Possible swollen battery detected"
-        }
-        if (statuses["fingerprint"] == UsedCheckStatus.FAIL || statuses["face_unlock"] == UsedCheckStatus.FAIL) {
-            dealBreakers += "Failed biometrics check"
-        }
-        if (statuses["touch_drawing"] == UsedCheckStatus.FAIL || statuses["multi_touch"] == UsedCheckStatus.FAIL) {
-            dealBreakers += "Failed touch screen responsiveness check"
-        }
-        if (statuses["burn_in_check"] == UsedCheckStatus.FAIL) {
-            dealBreakers += "Severe screen burn-in or image retention"
-        }
-        if (statuses["buy_google_fmd_off"] == UsedCheckStatus.FAIL) {
-            dealBreakers += "Seller account or Find My Device lock still active"
-        }
-        if (statuses["buy_no_unpaid_financing"] == UsedCheckStatus.FAIL) {
-            dealBreakers += "Possible unpaid financing or carrier block"
-        }
-        if (statuses["buy_carrier_sim_lock"] == UsedCheckStatus.FAIL) {
-            dealBreakers += "Carrier SIM lock rejected your SIM"
-        }
-
-        val negotiationPoints = mutableListOf<String>()
-        if (batteryHealthPercent in 80..84) {
-            negotiationPoints += "Battery $batteryHealthPercent%: ask for the replacement cost"
-        } else if (batteryHealthPercent in 75..79) {
-            negotiationPoints += "Battery $batteryHealthPercent%: replace soon — deduct full battery replacement cost"
-        }
-        if (specMatched && specDifferences > 0) {
-            negotiationPoints += "$specDifferences hardware spec difference${if (specDifferences == 1) "" else "s"}: confirm original parts & ask for a discount"
-        }
-        val bodyWearItems = listOf("buy_body_frame", "buy_body_back", "buy_body_screws", "buy_body_ports", "buy_body_repair_signs")
-        bodyWearItems.forEach { id ->
-            if (statuses[id] == UsedCheckStatus.FAIL) {
-                val title = UsedCheckCatalog.buyingSteps[1].items.firstOrNull { it.id == id }?.title ?: id
-                negotiationPoints += "$title defect: negotiate repair or cosmetic discount"
-            }
-        }
-        val nonDealBreakerFails = allItems.filter { item ->
-            statuses[item.id] == UsedCheckStatus.FAIL &&
-                item.id !in setOf(
-                    "buy_imei_match",
-                    "buy_body_swollen_battery",
-                    "fingerprint",
-                    "face_unlock",
-                    "touch_drawing",
-                    "multi_touch",
-                    "burn_in_check",
-                    "buy_google_fmd_off",
-                    "buy_no_unpaid_financing",
-                    "buy_carrier_sim_lock"
-                ) &&
-                item.id !in bodyWearItems
-        }
-        nonDealBreakerFails.forEach { item ->
-            negotiationPoints += "${item.title} failed: factor repair or accessory cost into your offer"
-        }
-        if (skipCount > 0) {
-            negotiationPoints += "$skipCount check${if (skipCount == 1) "" else "s"} skipped: verify before handing over cash"
-        }
-
-        val grade = when {
-            dealBreakers.isNotEmpty() -> UsedCheckGrade.AVOID
-            failCount >= 2 || skipCount >= 5 || batteryHealthPercent < 80 || (specMatched && specDifferences > 0) -> UsedCheckGrade.C
-            failCount == 1 || skipCount in 1..4 || batteryHealthPercent in 80..84 -> UsedCheckGrade.B
-            else -> UsedCheckGrade.A
-        }
-
-        val specLabel = when {
-            !specMatched -> "No reference spec matched"
-            specDifferences == 0 -> "Everything matches"
-            else -> "$specDifferences differences detected"
-        }
-
-        return UsedCheckVerdictReport(
-            grade = grade,
-            batteryVerdict = batteryVerdict,
-            dealBreakers = dealBreakers,
-            negotiationPoints = negotiationPoints,
-            passCount = passCount,
-            failCount = failCount,
-            skipCount = skipCount,
-            untestedCount = untestedCount,
-            specDifferences = specDifferences,
-            specVerdictLabel = specLabel,
-            imeiMatched = imeiMatched,
-            imeiChecked = imeiChecked
-        )
-    }
 }
 
 enum class ImeiCompareState(val label: String) {

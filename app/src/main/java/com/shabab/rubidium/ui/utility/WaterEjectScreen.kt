@@ -88,7 +88,7 @@ private const val WATER_EJECT_FREQ_HZ = 165.0
 private const val WATER_EJECT_DURATION_SEC = 30
 private const val WATER_EJECT_START_VOLUME = 0.20f
 private const val WATER_EJECT_DEFAULT_RAMP_TARGET = 0.75f
-private const val WATER_EJECT_MAX_SAFE_VOLUME = 0.90f
+private const val WATER_EJECT_MAX_SAFE_VOLUME = 0.85f
 private const val WATER_EJECT_RAMP_DURATION_MS = 2_000L
 
 enum class WaterEjectMode(val label: String) {
@@ -540,7 +540,7 @@ fun WaterEjectScreen(
                                 color = colors.ink
                             )
                             Text(
-                                text = "Starts at 20% and ramps over 2s · Capped at 90% (never max)",
+                                text = "Starts at 20% and ramps over 2s · Capped at 85% (never max)",
                                 style = typography.label,
                                 color = colors.muted
                             )
@@ -661,7 +661,7 @@ private fun WaterEjectWarningSheet(
             )
             WaterEjectRuleRow(
                 title = "Never use max volume",
-                body = "Running sustained bass tones at 100% can over-drive a damp speaker diaphragm. Output starts at 20%, ramps gently over 2 seconds, and caps at 90%.",
+                body = "Running sustained bass tones at 100% can over-drive a damp speaker diaphragm. Output starts at 20%, ramps gently over 2 seconds, and caps at 85%.",
                 hue = accent,
                 sizes = sizes.shapeTileSmall
             )

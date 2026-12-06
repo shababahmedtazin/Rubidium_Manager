@@ -1,5 +1,6 @@
 package com.shabab.rubidium.ui.lab.modules
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -70,7 +71,11 @@ internal fun MultiTouchTrackerSurface(
     onGestureDetected: (String, String) -> Unit,
     modifier: Modifier = Modifier,
     surfaceHeight: Dp? = null,
-    testTag: String = "input_touch_canvas"
+    testTag: String = "input_touch_canvas",
+    /** W4.4 — per-event input-to-app delay sample in ms
+     *  (SystemClock.uptimeMillis() − event uptime). The caller averages
+     *  it; the surface never invents a latency number itself. */
+    onLatencySample: (Float) -> Unit = {}
 ) {
     val colors = RubidiumTheme.colors
     val spacing = RubidiumTheme.spacing
@@ -120,10 +125,25 @@ internal fun MultiTouchTrackerSurface(
                 var loggedPinch = false
                 var loggedRotate = false
                 var loggedLongPress = false
+                // W4.4 — double-tap + scroll complete the gesture log
+                // (tap, double-tap, long-press, fling, scroll, pinch,
+                // rotate). A GestureDetector was not used: this surface
+                // needs raw multi-pointer tracking, which GestureDetector
+                // does not provide.
+                var lastTapMs = 0L
+                var lastTapPos = Offset.Zero
+                var loggedScroll = false
 
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent()
+                        // W4.4 — input-to-app delay: dispatch time minus the
+                        // event's own uptime, sampled once per event.
+                        event.changes.firstOrNull()?.let { change ->
+                            val delayMs = (SystemClock.uptimeMillis() - change.uptimeMillis)
+                                .toFloat().coerceIn(0f, 500f)
+                            onLatencySample(delayMs)
+                        }
                         val pressed = event.changes.filter { it.pressed }
                         val snapshots = pressed.mapIndexed { idx, change ->
                             TouchPointerSnapshot(
@@ -144,6 +164,7 @@ internal fun MultiTouchTrackerSurface(
                                     pressStartMs = nowMs
                                     pressStartPos = pressed.first().position
                                     loggedLongPress = false
+                                    loggedScroll = false
                                 } else if (pressed.size >= 2) {
                                     val p0 = pressed[0].position
                                     val p1 = pressed[1].position
@@ -162,6 +183,11 @@ internal fun MultiTouchTrackerSurface(
                                     if (nowMs - pressStartMs > 480L && dist < 24f) {
                                         loggedLongPress = true
                                         onGestureDetected("Long-press", "Held ${nowMs - pressStartMs} ms")
+                                    } else if (!loggedScroll && dist > 24f) {
+                                        // W4.4 — scroll: single-finger drag
+                                        // past touch slop, logged once per press.
+                                        loggedScroll = true
+                                        onGestureDetected("Scroll", "${dist.toInt()} px drag")
                                     }
                                 } else if (pressed.size >= 2) {
                                     val p0 = pressed[0].position
@@ -187,7 +213,20 @@ internal fun MultiTouchTrackerSurface(
                                     val elapsed = (nowMs - pressStartMs).coerceAtLeast(1L)
                                     when {
                                         dist > 90f && elapsed < 360L -> onGestureDetected("Fling", "${dist.toInt()} px swipe")
-                                        !loggedLongPress && dist < 28f -> onGestureDetected("Tap", "at (${endPos.x.toInt()}, ${endPos.y.toInt()})")
+                                        !loggedLongPress && dist < 28f -> {
+                                            // W4.4 — double-tap: second tap
+                                            // within 300 ms and 48 px of the last.
+                                            val tapGap = nowMs - lastTapMs
+                                            val tapDist = hypot(endPos.x - lastTapPos.x, endPos.y - lastTapPos.y)
+                                            if (tapGap in 1L..300L && tapDist < 48f) {
+                                                onGestureDetected("Double-tap", "at (${endPos.x.toInt()}, ${endPos.y.toInt()})")
+                                                lastTapMs = 0L
+                                            } else {
+                                                onGestureDetected("Tap", "at (${endPos.x.toInt()}, ${endPos.y.toInt()})")
+                                                lastTapMs = nowMs
+                                                lastTapPos = endPos
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -279,7 +318,8 @@ internal fun FullscreenTouchLabDialog(
     onPointersUpdated: (List<TouchPointerSnapshot>) -> Unit,
     onGestureDetected: (String, String) -> Unit,
     onReset: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onLatencySample: (Float) -> Unit = {}
 ) {
     val colors = RubidiumTheme.colors
     val spacing = RubidiumTheme.spacing
@@ -352,7 +392,8 @@ internal fun FullscreenTouchLabDialog(
                     maxPointersReached = maxPointersReached,
                     onPointersUpdated = onPointersUpdated,
                     onGestureDetected = onGestureDetected,
-                    testTag = "input_touch_fs_canvas"
+                    testTag = "input_touch_fs_canvas",
+                    onLatencySample = onLatencySample
                 )
             }
 

@@ -3,12 +3,18 @@ package com.shabab.rubidium.ui.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.shabab.rubidium.BuildConfig
 import com.shabab.rubidium.data.DeviceIdentityRepository
 import com.shabab.rubidium.data.DeviceIdentitySnapshot
 import com.shabab.rubidium.data.ImeiData
 import com.shabab.rubidium.data.ImeiStore
+import com.shabab.rubidium.data.PermissionGrantAction
+import com.shabab.rubidium.data.PermissionManager
+import com.shabab.rubidium.data.PermissionRowState
 import com.shabab.rubidium.data.PreferencesRepository
 import com.shabab.rubidium.data.TestRepository
+import com.shabab.rubidium.data.UsedCheckRepository
+import com.shabab.rubidium.data.buildPermissionRows
 import com.shabab.rubidium.data.model.AppPermissionKind
 import com.shabab.rubidium.data.model.AppearanceMode
 import com.shabab.rubidium.data.model.DensityMode
@@ -21,6 +27,10 @@ import com.shabab.rubidium.data.model.ResourceState
 import com.shabab.rubidium.data.model.SamplingRate
 import com.shabab.rubidium.data.model.SimulatedAvailability
 import com.shabab.rubidium.data.model.TemperatureUnit
+import com.shabab.rubidium.data.power.AllowedCommand
+import com.shabab.rubidium.data.power.PrivilegedShell
+import com.shabab.rubidium.data.real.imei.ImeiLookupKeys
+import com.shabab.rubidium.data.real.imei.ImeiLookupKeysStore
 import com.shabab.rubidium.domain.normalizeUserName
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -29,6 +39,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
@@ -42,7 +53,9 @@ data class SettingsUiState(
     val showResetDialog: Boolean = false,
     val showResetTestsDialog: Boolean = false,
     val deviceIdentity: DeviceIdentitySnapshot? = null,
-    val imeiData: ImeiData = ImeiData()
+    val imeiData: ImeiData = ImeiData(),
+    // W10.3 — the user's own lookup-provider keys (IMEI.org).
+    val lookupKeys: ImeiLookupKeys = ImeiLookupKeys()
 )
 
 sealed interface SettingsEvent {
@@ -53,7 +66,11 @@ class SettingsViewModel(
     private val preferencesRepository: PreferencesRepository,
     private val deviceIdentityRepository: DeviceIdentityRepository? = null,
     private val imeiStore: ImeiStore? = null,
-    private val testRepository: TestRepository? = null
+    private val imeiLookupKeysStore: ImeiLookupKeysStore? = null,
+    private val testRepository: TestRepository? = null,
+    private val permissionManager: PermissionManager? = null,
+    private val usedCheckRepository: UsedCheckRepository? = null,
+    private val privilegedShell: PrivilegedShell? = null
 ) : ViewModel() {
 
     private val showResetDialogFlow = MutableStateFlow(false)
@@ -61,6 +78,40 @@ class SettingsViewModel(
     private val retryTriggerFlow = MutableStateFlow(0)
     private val _events = MutableSharedFlow<SettingsEvent>()
     val events: SharedFlow<SettingsEvent> = _events.asSharedFlow()
+
+    /**
+     * W10.6 — Permissions-center rows with REAL, current status from
+     * [PermissionManager] (AppOps / checkSelfPermission /
+     * PackageManager). Refreshed by [refreshPermissions] — the
+     * Settings screen calls it on ON_RESUME, so revoking a permission
+     * in system Settings and coming back updates the rows at once.
+     * Without a manager (previews) the rows fall back to the stored
+     * preference flags, which are only ever a preview stand-in.
+     */
+    private val _permissionRows = MutableStateFlow<List<PermissionRowState>>(emptyList())
+    val permissionRows: StateFlow<List<PermissionRowState>> = _permissionRows.asStateFlow()
+
+    init {
+        refreshPermissions()
+    }
+
+    fun refreshPermissions() {
+        viewModelScope.launch {
+            val manager = permissionManager
+            _permissionRows.value = if (manager != null) {
+                runCatching { manager.permissionRows() }.getOrElse { emptyList() }
+            } else {
+                // Preview fallback only (no manager): the stored
+                // defaults, never presented as live status.
+                val defaults = InstrumentPreferences()
+                buildPermissionRows(
+                    specialGranted = { kind -> defaults.isPermissionGranted(kind) },
+                    runtimeGranted = { false },
+                    canInstallUnknownApps = false
+                )
+            }
+        }
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val prefsState = retryTriggerFlow.flatMapLatest {
@@ -76,19 +127,23 @@ class SettingsViewModel(
 
     private val imeiFlow = imeiStore?.imeiFlow ?: flowOf(ImeiData())
 
+    private val lookupKeysFlow = imeiLookupKeysStore?.keysFlow ?: flowOf(ImeiLookupKeys())
+
     val uiState: StateFlow<SettingsUiState> = combine(
         prefsState,
         showResetDialogFlow,
         showResetTestsDialogFlow,
         identityState,
-        imeiFlow
-    ) { prefs, showReset, showResetTests, identity, imeis ->
+        imeiFlow,
+        lookupKeysFlow
+    ) { prefs, showReset, showResetTests, identity, imeis, lookupKeys ->
         SettingsUiState(
             preferencesState = prefs,
             showResetDialog = showReset,
             showResetTestsDialog = showResetTests,
             deviceIdentity = identity,
-            imeiData = imeis
+            imeiData = imeis,
+            lookupKeys = lookupKeys
         )
     }.stateIn(
         scope = viewModelScope,
@@ -153,6 +208,96 @@ class SettingsViewModel(
         viewModelScope.launch {
             store.clearImeis()
             _events.emit(SettingsEvent.ShowMessage("Saved IMEIs cleared"))
+        }
+    }
+
+    /**
+     * W10.3 — saves the user's OWN IMEI.org key + service ID for
+     * the optional paid blacklist check. Stored encrypted
+     * (Keystore AES-GCM); never shipped in the app, never logged.
+     * Blank clears that field.
+     */
+    fun saveLookupKeys(apiKey: String, serviceId: String) {
+        val store = imeiLookupKeysStore ?: return
+        viewModelScope.launch {
+            val res = store.saveKeys(apiKey, serviceId)
+            _events.emit(
+                SettingsEvent.ShowMessage(
+                    res.fold(
+                        onSuccess = { keys ->
+                            if (keys.hasBlacklistKey) "Lookup key saved — paid blacklist check enabled"
+                            else "Lookup key cleared"
+                        },
+                        onFailure = { "Could not save key (secure storage unavailable)" }
+                    )
+                )
+            )
+        }
+    }
+
+    fun clearLookupKeys() {
+        val store = imeiLookupKeysStore ?: return
+        viewModelScope.launch {
+            store.clearKeys()
+            _events.emit(SettingsEvent.ShowMessage("Lookup keys cleared"))
+        }
+    }
+
+    /**
+     * W2.4 — "Dump identity" debug action (Settings → About →
+     * Developer options). Writes identity-dump.json (no IMEI/serial)
+     * to the app files dir and toasts its path; pull it with:
+     *   adb shell run-as com.shabab.rubidium cat files/identity-dump.json > docs/identity-dump.json
+     * Kept by default (Developer options only) — remove only if the
+     * owner says so.
+     */
+    fun dumpIdentity() {
+        val repo = deviceIdentityRepository
+        viewModelScope.launch {
+            if (repo == null) {
+                _events.emit(SettingsEvent.ShowMessage("Identity not available"))
+                return@launch
+            }
+            val result = repo.writeIdentityDump()
+            _events.emit(
+                SettingsEvent.ShowMessage(
+                    result.fold(
+                        onSuccess = { path -> "Identity dump written: $path" },
+                        onFailure = { e -> "Identity dump failed: ${e.message ?: "unknown error"}" }
+                    )
+                )
+            )
+        }
+    }
+
+    /**
+     * W11.1 acceptance check 3 (debug-only): runs `id` in the Shizuku
+     * user service and shows the result — expect uid=2000(shell) or
+     * 0(root). Gated on BuildConfig.DEBUG: release builds never offer
+     * it and this function no-ops there. The result text is shown
+     * under the button in Developer options.
+     */
+    private val _shizukuIdResult = MutableStateFlow<String?>(null)
+    val shizukuIdResult: StateFlow<String?> = _shizukuIdResult.asStateFlow()
+
+    fun runShizukuId() {
+        if (!BuildConfig.DEBUG) return
+        viewModelScope.launch {
+            val shell = privilegedShell
+            if (shell == null) {
+                _shizukuIdResult.value = "No privileged shell (fake mode)"
+                return@launch
+            }
+            val result = runCatching { shell.exec(AllowedCommand.Debug) }
+                .getOrElse { e ->
+                    _shizukuIdResult.value = "Failed: ${e.message ?: "unknown error"}"
+                    return@launch
+                }
+            _shizukuIdResult.value = if (result.isSuccess) {
+                result.stdout.trim()
+            } else {
+                "exit=${result.exitCode}: ${result.stderr.trim().take(200)}"
+            }
         }
     }
 
@@ -241,6 +386,27 @@ class SettingsViewModel(
         }
     }
 
+    fun setSpeedTestProviderId(providerId: String) {
+        viewModelScope.launch {
+            preferencesRepository.setSpeedTestProviderId(providerId)
+        }
+    }
+
+    fun setSpeedTestDisclosureShown(shown: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setSpeedTestDisclosureShown(shown)
+        }
+    }
+
+    /**
+     * W10.6 — records the user's choice for a special-access kind in
+     * the stored flags (preview fallback / rationale flow). This does
+     * NOT grant anything: special access can only be granted in the
+     * system Settings screen ([PermissionManager.settingsIntent]) and
+     * runtime permissions only through the system request dialog.
+     * Screens must open the real grant flow and then call
+     * [refreshPermissions]; the stored flag is never shown as status.
+     */
     fun togglePermission(kind: AppPermissionKind, currentlyGranted: Boolean) {
         val next = !currentlyGranted
         viewModelScope.launch {
@@ -250,6 +416,22 @@ class SettingsViewModel(
                     if (next) "${kind.title} granted" else "${kind.title} revoked"
                 )
             )
+        }
+    }
+
+    /**
+     * W10.6 — the system Intent for a grant action that needs one
+     * (special access / app settings / install-unknown-apps). Runtime
+     * requests return null: the screen launches the permission
+     * dialog for those instead.
+     */
+    fun grantIntent(action: PermissionGrantAction): android.content.Intent? {
+        val manager = permissionManager ?: return null
+        return when (action) {
+            is PermissionGrantAction.SpecialSettings -> manager.settingsIntent(action.kind)
+            is PermissionGrantAction.RuntimeRequest -> null
+            PermissionGrantAction.AppSettings -> manager.appSettingsIntent()
+            PermissionGrantAction.ManageUnknownAppSources -> manager.installUnknownAppsIntent()
         }
     }
 
@@ -305,7 +487,12 @@ class SettingsViewModel(
     fun confirmResetTests() {
         showResetTestsDialogFlow.value = false
         viewModelScope.launch {
+            // W10.6 — clears the test results (incl. run history, so
+            // the Hub LEDs clear) AND the used-check progress, so a
+            // reset returns both the test suite and the buying/selling
+            // flow to a clean slate.
             testRepository?.resetAllResults()
+            usedCheckRepository?.resetRun()
             _events.emit(SettingsEvent.ShowMessage("Hardware test results cleared"))
         }
     }
@@ -314,7 +501,11 @@ class SettingsViewModel(
         private val preferencesRepository: PreferencesRepository,
         private val deviceIdentityRepository: DeviceIdentityRepository? = null,
         private val imeiStore: ImeiStore? = null,
-        private val testRepository: TestRepository? = null
+        private val imeiLookupKeysStore: ImeiLookupKeysStore? = null,
+        private val testRepository: TestRepository? = null,
+        private val permissionManager: PermissionManager? = null,
+        private val usedCheckRepository: UsedCheckRepository? = null,
+        private val privilegedShell: PrivilegedShell? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -322,7 +513,11 @@ class SettingsViewModel(
                 preferencesRepository = preferencesRepository,
                 deviceIdentityRepository = deviceIdentityRepository,
                 imeiStore = imeiStore,
-                testRepository = testRepository
+                imeiLookupKeysStore = imeiLookupKeysStore,
+                testRepository = testRepository,
+                permissionManager = permissionManager,
+                usedCheckRepository = usedCheckRepository,
+                privilegedShell = privilegedShell
             ) as T
         }
     }

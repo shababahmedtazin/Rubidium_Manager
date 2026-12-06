@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,6 +42,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.shabab.rubidium.data.model.AmbientKind
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.shapes.RubidiumShape
@@ -197,7 +199,9 @@ fun SegBar(
     modifier: Modifier = Modifier,
     hue: Color = RubidiumTheme.colors.signal,
     height: Dp = RubidiumTheme.sizes.segBarHeight,
-    trackColor: Color = RubidiumTheme.colors.well
+    trackColor: Color = RubidiumTheme.colors.well,
+    /** W3.4 — optional threshold ticks (fractions 0..1), e.g. thermal headroom marks. */
+    marks: List<Float> = emptyList()
 ) {
     val radii = RubidiumTheme.radii
     val motion = RubidiumTheme.motion
@@ -207,7 +211,7 @@ fun SegBar(
         label = "seg_bar_progress"
     )
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .height(height)
@@ -221,6 +225,17 @@ fun SegBar(
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(radii.badge))
                     .background(hue)
+            )
+        }
+        // Threshold ticks: thin vertical marks over the track.
+        val markColor = RubidiumTheme.colors.ink
+        marks.filter { it in 0f..1f }.forEach { mark ->
+            Box(
+                modifier = Modifier
+                    .offset(x = (maxWidth * mark) - 1.dp)
+                    .width(2.dp)
+                    .fillMaxHeight()
+                    .background(markColor)
             )
         }
     }

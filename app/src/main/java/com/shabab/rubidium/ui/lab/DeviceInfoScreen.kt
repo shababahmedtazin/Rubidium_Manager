@@ -38,6 +38,7 @@ import com.shabab.rubidium.data.RealDeviceIdentityRepository
 import com.shabab.rubidium.data.model.ResourceState
 import com.shabab.rubidium.domain.Formatters
 import com.shabab.rubidium.ui.design.RubidiumTheme
+import com.shabab.rubidium.ui.now.DeviceArt
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
 import com.shabab.rubidium.ui.design.components.InkLazyScaffold
@@ -233,6 +234,15 @@ fun DeviceInfoScreen(
         }
         item(key = "about_panel_identity") {
             Panel(testTag = "about_panel_identity") {
+                // W10.5 — device art (bundled asset / own photo /
+                // procedural fallback), same resolver as Home.
+                DeviceArt(
+                    modelName = identity?.modelCode.orEmpty(),
+                    marketingName = uiState.effectiveDeviceTitle,
+                    brandHint = identity?.brandName.orEmpty(),
+                    testTag = "about_device_art",
+                    modifier = Modifier.fillMaxWidth()
+                )
                 AboutMarketingNameRow(
                     value = uiState.effectiveDeviceTitle,
                     testTag = "about_row_marketing_name",

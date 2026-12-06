@@ -1,6 +1,11 @@
 package com.shabab.rubidium.ui.screenshots
 
+import android.app.Activity
+import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -56,6 +61,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -97,6 +103,16 @@ fun ScreenshotsScreen(
     val typography = RubidiumTheme.typography
     val triggerHaptic = rememberInstrumentHaptic()
     val accent = colors.cleanHue
+    val context = LocalContext.current
+
+    // W8.5 — the system's confirmation dialog for trash / move / organize
+    // when the app lacks all-files access. The ViewModel remembers which
+    // request the open dialog is for; its result advances that operation.
+    val systemConfirmLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.onSystemConfirmationResult(result.resultCode == Activity.RESULT_OK)
+    }
 
     val isSelectionMode = uiState.selectedIds.isNotEmpty()
     val itemBounds = remember { mutableStateMapOf<String, Rect>() }
@@ -126,6 +142,51 @@ fun ScreenshotsScreen(
                     event.message,
                     "Undo"
                 ) { viewModel.undoDelete(event.token) }
+                // W8.5 — organize moved shots; the action undoes it.
+                is ScreenshotEvent.ShowOrganizeUndo -> onShowUndoSnackbar(
+                    event.message,
+                    "Undo"
+                ) { viewModel.undoLastOrganize() }
+                // W8.5 — launch the system's confirmation dialog for the
+                // pending trash / move / organize request.
+                is ScreenshotEvent.RequestSystemConfirmation -> {
+                    runCatching {
+                        systemConfirmLauncher.launch(
+                            IntentSenderRequest.Builder(event.request.intentSender).build()
+                        )
+                    }.onFailure {
+                        onShowSnackbar("Could not open the system confirmation")
+                    }
+                }
+                // W8.5 — share the real screenshot files via the chooser.
+                is ScreenshotEvent.ShareScreenshots -> {
+                    runCatching {
+                        val intent = if (event.uris.size == 1) {
+                            Intent(Intent.ACTION_SEND).apply {
+                                type = "image/*"
+                                putExtra(Intent.EXTRA_STREAM, event.uris.first())
+                            }
+                        } else {
+                            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                type = "image/*"
+                                putParcelableArrayListExtra(
+                                    Intent.EXTRA_STREAM,
+                                    ArrayList(event.uris)
+                                )
+                            }
+                        }.apply {
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        val title = if (event.fileNames.size == 1) {
+                            "Share ${event.fileNames.first()}"
+                        } else {
+                            "Share ${event.fileNames.size} screenshots"
+                        }
+                        context.startActivity(Intent.createChooser(intent, title))
+                    }.onFailure {
+                        onShowSnackbar("Could not share screenshots")
+                    }
+                }
             }
         }
     }
@@ -515,7 +576,7 @@ private fun DuplicatePileGridTile(
                     onLongClick = onLongPress
                 )
         ) {
-            ScreenshotFakeUiArt(
+            ScreenshotThumbnail(
                 item = pile.leadItem,
                 modifier = Modifier.fillMaxSize(),
                 cornerRadius = radii.thumbnail
@@ -627,7 +688,7 @@ private fun ScreenshotGridTile(
             )
             .testTag("ss_tile_${item.id}")
     ) {
-        ScreenshotFakeUiArt(
+        ScreenshotThumbnail(
             item = item,
             modifier = Modifier.fillMaxSize(),
             cornerRadius = radii.thumbnail

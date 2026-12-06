@@ -30,13 +30,21 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.shabab.rubidium.data.FileRepository
 import com.shabab.rubidium.data.GlanceTileId
+import com.shabab.rubidium.data.HardwareRepository
 import com.shabab.rubidium.data.HomeUsageSnapshot
 import com.shabab.rubidium.data.HomeUsageStore
 import com.shabab.rubidium.data.ResumeEntry
+import com.shabab.rubidium.data.ResumeRepository
+import com.shabab.rubidium.data.SystemRepository
 import com.shabab.rubidium.data.TestRepository
 import com.shabab.rubidium.data.UsedCheckRepository
+import com.shabab.rubidium.data.fake.FakeFileRepository
+import com.shabab.rubidium.data.fake.FakeHardwareRepository
+import com.shabab.rubidium.data.fake.FakeSystemRepository
 import com.shabab.rubidium.data.model.DiagnosticRunRecord
+import com.shabab.rubidium.data.model.SamplingRate
 import com.shabab.rubidium.data.model.UsedCheckResumeSummary
 import com.shabab.rubidium.domain.Formatters
 import com.shabab.rubidium.domain.tools.ToolRegistry
@@ -231,7 +239,9 @@ fun HomeFirstRunStarterCard(
                             leadingDotColor = colors.signal,
                             testTag = "home_first_run_pick_${pick.toolId}",
                             onClick = {
-                                ToolRegistry.recordOpen(pick.toolId)
+                                // W9.5 — no recordOpen here:
+                                // RubidiumApp.navigateTool records
+                                // centrally, exactly once.
                                 onNavigateTool(pick.toolId)
                             },
                             modifier = Modifier.weight(1f)
@@ -328,7 +338,13 @@ fun HomeAtAGlanceSection(
     visibleTiles: Set<GlanceTileId>,
     onNavigateTool: (String) -> Unit,
     onCustomize: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    hardwareRepository: HardwareRepository = remember { FakeHardwareRepository() },
+    fileRepository: FileRepository = remember { FakeFileRepository() },
+    systemRepository: SystemRepository = remember { FakeSystemRepository() },
+    // W10.6 — the Settings monitoring interval (was hardcoded 1 s in
+    // each tile). NowScreen passes viewModel.samplingRate.
+    samplingRate: SamplingRate = SamplingRate.S_1
 ) {
     val colors = RubidiumTheme.colors
     val spacing = RubidiumTheme.spacing
@@ -359,7 +375,8 @@ fun HomeAtAGlanceSection(
             if (GlanceTileId.BATTERY in visibleTiles) {
                 BatteryGlanceTile(
                     onNavigateTool = onNavigateTool,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    hardwareRepository = hardwareRepository
                 )
             }
 
@@ -377,7 +394,10 @@ fun HomeAtAGlanceSection(
                             onNavigateTool = onNavigateTool,
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight()
+                                .fillMaxHeight(),
+                            fileRepository = fileRepository,
+                            systemRepository = systemRepository,
+                            samplingRate = samplingRate
                         )
                     }
                     if (showMemory) {
@@ -385,7 +405,9 @@ fun HomeAtAGlanceSection(
                             onNavigateTool = onNavigateTool,
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight()
+                                .fillMaxHeight(),
+                            systemRepository = systemRepository,
+                            samplingRate = samplingRate
                         )
                     }
                 }
@@ -405,7 +427,9 @@ fun HomeAtAGlanceSection(
                             onNavigateTool = onNavigateTool,
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight()
+                                .fillMaxHeight(),
+                            systemRepository = systemRepository,
+                            samplingRate = samplingRate
                         )
                     }
                     if (showNetwork) {
@@ -413,7 +437,9 @@ fun HomeAtAGlanceSection(
                             onNavigateTool = onNavigateTool,
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight()
+                                .fillMaxHeight(),
+                            systemRepository = systemRepository,
+                            samplingRate = samplingRate
                         )
                     }
                 }
@@ -437,6 +463,7 @@ fun HomeContinueBlock(
     usageStore: HomeUsageStore,
     testRepository: TestRepository,
     usedCheckRepository: UsedCheckRepository,
+    resumeRepository: ResumeRepository? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = RubidiumTheme.colors
@@ -496,7 +523,8 @@ fun HomeContinueBlock(
             onNavigateTool = onNavigateTool,
             usageStore = usageStore,
             testRepository = testRepository,
-            usedCheckRepository = usedCheckRepository
+            usedCheckRepository = usedCheckRepository,
+            resumeRepository = resumeRepository
         )
     }
 }
@@ -541,7 +569,7 @@ fun HomePowerSection(
             title = "Power",
             actionLabel = "Battery",
             onActionClick = {
-                ToolRegistry.recordOpen("battery")
+                // W9.5 — no recordOpen here: RubidiumApp.navigateTool records centrally.
                 onNavigateTool("battery")
             },
             actionColor = hue
@@ -559,7 +587,7 @@ fun HomePowerSection(
                     .fillMaxHeight(),
                 contentPadding = spacing.md,
                 onClick = {
-                    ToolRegistry.recordOpen("charger_tester")
+                    // W9.5 — no recordOpen here: RubidiumApp.navigateTool records centrally.
                     onNavigateTool("charger_tester")
                 },
                 testTag = "home_power_charger"
@@ -598,7 +626,7 @@ fun HomePowerSection(
                     .fillMaxHeight(),
                 contentPadding = spacing.md,
                 onClick = {
-                    ToolRegistry.recordOpen("battery_log")
+                    // W9.5 — no recordOpen here: RubidiumApp.navigateTool records centrally.
                     onNavigateTool("battery_log")
                 },
                 testTag = "home_power_battery_log"
@@ -640,7 +668,7 @@ fun HomePowerSection(
             hue = hue,
             testTag = "home_power_thermal",
             onClick = {
-                ToolRegistry.recordOpen("thermal")
+                // W9.5 — no recordOpen here: RubidiumApp.navigateTool records centrally.
                 onNavigateTool("thermal")
             }
         )

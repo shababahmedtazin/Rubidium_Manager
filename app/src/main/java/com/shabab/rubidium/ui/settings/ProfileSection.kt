@@ -44,6 +44,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import com.shabab.rubidium.data.DeviceIdentitySnapshot
 import com.shabab.rubidium.data.ImeiData
 import com.shabab.rubidium.data.model.InstrumentPreferences
+import com.shabab.rubidium.data.real.imei.ImeiLookupKeys
 import com.shabab.rubidium.domain.extractImeiDigits
 import com.shabab.rubidium.domain.isValidLuhnImei
 import com.shabab.rubidium.domain.normalizeUserName
@@ -75,7 +76,11 @@ fun ProfileSettingsSection(
     onSaveDeviceNameOverride: (String) -> Unit,
     onSaveSystemUiOverride: (String) -> Unit,
     onSaveImeis: (String, String) -> Unit,
-    onClearImeis: () -> Unit
+    onClearImeis: () -> Unit,
+    // W10.3 — the user's own lookup-provider keys (IMEI.org).
+    lookupKeys: ImeiLookupKeys = ImeiLookupKeys(),
+    onSaveLookupKeys: (String, String) -> Unit = { _, _ -> },
+    onClearLookupKeys: () -> Unit = {}
 ) {
     val colors = RubidiumTheme.colors
     val spacing = RubidiumTheme.spacing
@@ -240,6 +245,7 @@ fun ProfileSettingsSection(
     if (showImeiSheet) {
         ManageImeiSheet(
             initialData = imeiData,
+            lookupKeys = lookupKeys,
             onSave = { imei1, imei2 ->
                 onSaveImeis(imei1, imei2)
                 showImeiSheet = false
@@ -248,6 +254,8 @@ fun ProfileSettingsSection(
                 onClearImeis()
                 showImeiSheet = false
             },
+            onSaveLookupKeys = onSaveLookupKeys,
+            onClearLookupKeys = onClearLookupKeys,
             onDismiss = { showImeiSheet = false }
         )
     }
@@ -472,7 +480,10 @@ private fun ManageImeiSheet(
     initialData: ImeiData,
     onSave: (String, String) -> Unit,
     onClearAll: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    lookupKeys: ImeiLookupKeys = ImeiLookupKeys(),
+    onSaveLookupKeys: (String, String) -> Unit = { _, _ -> },
+    onClearLookupKeys: () -> Unit = {}
 ) {
     val colors = RubidiumTheme.colors
     val spacing = RubidiumTheme.spacing
@@ -480,6 +491,8 @@ private fun ManageImeiSheet(
 
     var imei1Draft by rememberSaveable(initialData.imei1) { mutableStateOf(initialData.imei1) }
     var imei2Draft by rememberSaveable(initialData.imei2) { mutableStateOf(initialData.imei2) }
+    var apiKeyDraft by rememberSaveable(lookupKeys.imeiOrgApiKey) { mutableStateOf(lookupKeys.imeiOrgApiKey) }
+    var serviceIdDraft by rememberSaveable(lookupKeys.imeiOrgServiceId) { mutableStateOf(lookupKeys.imeiOrgServiceId) }
 
     val d1 = extractImeiDigits(imei1Draft)
     val d2 = extractImeiDigits(imei2Draft)
@@ -578,6 +591,92 @@ private fun ManageImeiSheet(
                     icon = Icons.Rounded.Check,
                     enabled = canSave,
                     onClick = { onSave(imei1Draft, imei2Draft) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // W10.3 — Lookup providers: the user's OWN IMEI.org key
+            // for the optional paid blacklist check. The online TAC
+            // lookup stays disabled (see docs/imei-providers.md §2:
+            // the only free TAC API needs the full IMEI and forbids
+            // mobile-app calls); the offline database is the lookup.
+            Spacer(Modifier.height(spacing.gap))
+            Text(
+                text = "Lookup providers",
+                style = typography.label,
+                color = colors.muted
+            )
+            Spacer(Modifier.height(spacing.xs))
+            Text(
+                text = "Online TAC lookup — Disabled. No free TAC API allows in-app use, so model lookup uses the offline database (22,524 models, on-device).",
+                style = typography.label,
+                color = colors.muted
+            )
+            Spacer(Modifier.height(spacing.gap))
+            Text(
+                text = "IMEI.org API key (optional, paid blacklist checks only)",
+                style = typography.label,
+                color = colors.muted
+            )
+            Spacer(Modifier.height(spacing.xs))
+            ProfileInputField(
+                value = apiKeyDraft,
+                onValueChange = { apiKeyDraft = it.take(128) },
+                placeholder = if (lookupKeys.imeiOrgApiKey.isBlank()) "Paste your own IMEI.org API key" else "Key saved · tap to replace",
+                testTag = "profile_imei_org_key_input",
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Text,
+                    imeAction = ImeAction.Next
+                )
+            )
+            Spacer(Modifier.height(spacing.sm))
+            Text(
+                text = "Service ID (from the IMEI.org service list)",
+                style = typography.label,
+                color = colors.muted
+            )
+            Spacer(Modifier.height(spacing.xs))
+            ProfileInputField(
+                value = serviceIdDraft,
+                onValueChange = { serviceIdDraft = it.filter { ch -> ch.isDigit() }.take(12) },
+                placeholder = "e.g. 30 (GSMA blacklist check)",
+                testTag = "profile_imei_org_service_input",
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done
+                ),
+                onDone = { onSaveLookupKeys(apiKeyDraft, serviceIdDraft) }
+            )
+            Spacer(Modifier.height(spacing.xs))
+            Text(
+                text = "Stored encrypted on-device. Each check costs ≈ \$0.01–0.06, billed by IMEI.org to your account — the app always asks before spending. Get a key at imei.org (account + funded balance).",
+                style = typography.label,
+                color = colors.muted
+            )
+            Spacer(Modifier.height(spacing.sm))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                verticalArrangement = Arrangement.spacedBy(spacing.sm)
+            ) {
+                if (lookupKeys.hasBlacklistKey) {
+                    InkButton(
+                        text = "Clear key",
+                        testTag = "profile_imei_org_clear_btn",
+                        variant = InkButtonVariant.QUIET,
+                        onClick = {
+                            apiKeyDraft = ""
+                            serviceIdDraft = ""
+                            onClearLookupKeys()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                InkButton(
+                    text = "Save key",
+                    testTag = "profile_imei_org_save_btn",
+                    variant = InkButtonVariant.QUIET,
+                    onClick = { onSaveLookupKeys(apiKeyDraft, serviceIdDraft) },
                     modifier = Modifier.weight(1f)
                 )
             }

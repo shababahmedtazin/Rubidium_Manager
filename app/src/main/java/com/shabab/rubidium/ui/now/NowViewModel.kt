@@ -30,6 +30,8 @@ import com.shabab.rubidium.data.model.StorageVolume
 import com.shabab.rubidium.data.model.SystemSnapshot
 import com.shabab.rubidium.data.model.UsedCheckResumeSummary
 import com.shabab.rubidium.domain.Formatters
+import com.shabab.rubidium.domain.home.SuggestionInputs
+import com.shabab.rubidium.domain.home.SuggestionInputsProvider
 import com.shabab.rubidium.domain.possessiveOwner
 import com.shabab.rubidium.domain.tools.ToolEntry
 import com.shabab.rubidium.domain.tools.ToolRegistry
@@ -41,6 +43,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -178,16 +181,38 @@ class NowViewModel(
     private val deviceIdentityRepository: DeviceIdentityRepository? = null,
     private val imeiStore: ImeiStore? = null,
     usedCheckRepository: UsedCheckRepository? = null,
-    utilityRepository: UtilityRepository? = null
+    utilityRepository: UtilityRepository? = null,
+    /** W9.5 — null in previews: Home falls back to the old fake inputs. */
+    private val suggestionInputsProvider: SuggestionInputsProvider? = null
 ) : ViewModel() {
 
     private val samplingRateFlow = MutableStateFlow(SamplingRate.S_1)
+    // W10.6 — exposed so Home's glance tiles can sample at the same
+    // Settings interval as the Now system stream (was hardcoded 1 s
+    // in each tile). RubidiumApp pushes preferences.monitoringRate in.
+    val samplingRate: StateFlow<SamplingRate> = samplingRateFlow.asStateFlow()
     private val dismissedAttentionIdsFlow = MutableStateFlow<Set<String>>(emptySet())
     private val showCommandPaletteFlow = MutableStateFlow(false)
     private val recentSearchesFlow = MutableStateFlow(listOf("Clean", "Duplicates", "Thermal"))
     private val polledIdentityFlow = MutableStateFlow<DeviceIdentitySnapshot?>(null)
     private val skeletonTimedOutFlow = MutableStateFlow(deviceIdentityRepository == null)
     private val imeiRevealedFlow = MutableStateFlow(false)
+
+    /**
+     * W9.5 — real suggestion inputs, loaded only while Home is visible
+     * (NowScreen calls [refreshSuggestions] under
+     * repeatOnLifecycle(STARTED)); null until the first load, and null
+     * forever when no provider was supplied (previews). The provider
+     * itself caches for 2 minutes, so the refresh loop below is cheap.
+     */
+    private val suggestionInputsFlow = MutableStateFlow<SuggestionInputs?>(null)
+    val suggestionInputs: StateFlow<SuggestionInputs?> = suggestionInputsFlow
+
+    suspend fun refreshSuggestions() {
+        val provider = suggestionInputsProvider ?: return
+        runCatching { provider.loadInputs() }
+            .onSuccess { suggestionInputsFlow.value = it }
+    }
 
     private var revealAutoHideJob: Job? = null
     private var clipboardClearJob: Job? = null
@@ -606,7 +631,8 @@ class NowViewModel(
         private val deviceIdentityRepository: DeviceIdentityRepository? = null,
         private val imeiStore: ImeiStore? = null,
         private val usedCheckRepository: UsedCheckRepository? = null,
-        private val utilityRepository: UtilityRepository? = null
+        private val utilityRepository: UtilityRepository? = null,
+        private val suggestionInputsProvider: SuggestionInputsProvider? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -619,13 +645,15 @@ class NowViewModel(
                 deviceIdentityRepository = deviceIdentityRepository,
                 imeiStore = imeiStore,
                 usedCheckRepository = usedCheckRepository,
-                utilityRepository = utilityRepository
+                utilityRepository = utilityRepository,
+                suggestionInputsProvider = suggestionInputsProvider
             ) as T
         }
     }
 
     companion object {
         const val VITALS_REFRESH_MS = 2_000L
+        const val SUGGESTION_REFRESH_MS = 120_000L
         const val IMEI_REVEAL_TIMEOUT_MS = 15_000L
         const val CLIPBOARD_CLEAR_DELAY_MS = 60_000L
         const val MASKED_IMEI_PATTERN = "•••• •••• •••• •••"

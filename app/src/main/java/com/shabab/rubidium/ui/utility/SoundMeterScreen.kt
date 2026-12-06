@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
-import android.media.MediaRecorder
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -46,11 +45,14 @@ import com.shabab.rubidium.data.PreferencesRepository
 import com.shabab.rubidium.data.model.InstrumentPreferences
 import com.shabab.rubidium.data.model.LabAvailability
 import com.shabab.rubidium.data.model.SimulatedAvailability
+import com.shabab.rubidium.data.real.audio.AWeightingFilter
+import com.shabab.rubidium.data.real.audio.openRawAudioRecord
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.EmptyState
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
 import com.shabab.rubidium.ui.design.components.InkSlider
+import com.shabab.rubidium.ui.design.components.InkSwitch
 import com.shabab.rubidium.ui.design.components.LineChart
 import com.shabab.rubidium.ui.design.components.Numeral
 import com.shabab.rubidium.ui.design.components.NumeralSize
@@ -145,16 +147,39 @@ fun SoundMeterScreen(
     var isSamplingReady by remember { mutableStateOf(!isLoadingOverride) }
     var audioError by remember { mutableStateOf<String?>(null) }
     var rawDb by remember { mutableFloatStateOf(38f) }
-    var calibrationOffsetDb by rememberSaveable { mutableFloatStateOf(0f) }
+    // W5.6 — the offset is persisted in DataStore (InstrumentPreferences)
+    // and restored on entry; the slider only edits local state, and a
+    // debounced effect below writes it back.
+    var calibrationOffsetDb by remember { mutableFloatStateOf(0f) }
+    var offsetLoaded by remember { mutableStateOf(false) }
+    // W5.6 — A-weighting biquad cascade, off by default (prompt).
+    var aWeightingEnabled by rememberSaveable { mutableStateOf(false) }
     var minDb by remember { mutableStateOf<Float?>(null) }
     var maxDb by remember { mutableStateOf(0f) }
-    var sumDb by remember { mutableStateOf(0f) }
+    // W5.6 — energy-mean average: sum of linear energies, not the
+    // arithmetic mean of dB values (which understates loud passages).
+    var sumEnergy by remember { mutableStateOf(0.0) }
     var sampleCount by remember { mutableIntStateOf(0) }
     val dbHistory = remember { mutableStateListOf<Float>() }
     var selectedRefId by rememberSaveable { mutableStateOf<String?>(null) }
     var captureJob by remember { mutableStateOf<Job?>(null) }
 
+    // Restore the persisted offset once the prefs flow delivers it.
+    LaunchedEffect(prefs.soundMeterCalibrationOffsetDb) {
+        if (!offsetLoaded) {
+            calibrationOffsetDb = prefs.soundMeterCalibrationOffsetDb
+            offsetLoaded = true
+        }
+    }
+    // Persist slider changes, debounced so a drag writes once, not per frame.
+    LaunchedEffect(calibrationOffsetDb, offsetLoaded) {
+        if (!offsetLoaded) return@LaunchedEffect
+        delay(400L)
+        preferencesRepository?.setSoundMeterCalibrationOffsetDb(calibrationOffsetDb)
+    }
+
     val latestOffset by rememberUpdatedState(calibrationOffsetDb)
+    val latestAWeighting by rememberUpdatedState(aWeightingEnabled)
 
     val effectivePermissionGranted = hasMicPermission &&
         prefs.simulatedAvailability != SimulatedAvailability.NEEDS_PERMISSION
@@ -172,16 +197,19 @@ fun SoundMeterScreen(
             audioError = null
             captureJob = scope.launch {
                 runSoundMeterLoop(
-                    context = context,
+                    audioManager = audioManager,
+                    aWeightingEnabled = { latestAWeighting },
                     onFrame = { uncalibratedDb ->
                         isSamplingReady = true
                         rawDb = uncalibratedDb
                         val calibrated = (uncalibratedDb + latestOffset).coerceIn(15f, 130f)
                         minDb = minDb?.let { minOf(it, calibrated) } ?: calibrated
                         if (calibrated > maxDb) maxDb = calibrated
-                        sumDb += calibrated
+                        // Energy-mean average (W5.6): 10*log10(mean energy).
+                        sumEnergy += Math.pow(10.0, calibrated.toDouble() / 10.0)
                         sampleCount += 1
-                        if (dbHistory.size >= 60) dbHistory.removeAt(0)
+                        // 8 Hz x 60 s = 480 points for the 60-second trace.
+                        if (dbHistory.size >= 480) dbHistory.removeAt(0)
                         dbHistory.add(calibrated)
                     },
                     onError = { message ->
@@ -231,7 +259,11 @@ fun SoundMeterScreen(
     }
 
     val liveDb = (rawDb + calibrationOffsetDb).coerceIn(15f, 130f)
-    val avgDb = if (sampleCount > 0) sumDb / sampleCount else liveDb
+    val avgDb = if (sampleCount > 0) {
+        (10.0 * log10(sumEnergy / sampleCount)).toFloat()
+    } else {
+        liveDb
+    }
     val accent = colors.cleanHue
     val activeTier = soundReferenceTiers.lastOrNull { liveDb >= it.thresholdDb } ?: soundReferenceTiers.first()
 
@@ -426,7 +458,7 @@ fun SoundMeterScreen(
                                 dbHistory.clear()
                                 minDb = null
                                 maxDb = 0f
-                                sumDb = 0f
+                                sumEnergy = 0.0
                                 sampleCount = 0
                             },
                             modifier = Modifier.weight(1f)
@@ -489,16 +521,46 @@ fun SoundMeterScreen(
                         value = calibrationOffsetDb,
                         onValueChange = { calibrationOffsetDb = it },
                         testTag = "sound_offset_slider",
-                        valueRange = -15f..15f,
-                        steps = 30,
+                        valueRange = -20f..20f,
+                        steps = 40,
                         onColor = accent
                     )
                     Spacer(Modifier.height(spacing.xs))
                     Text(
-                        text = "Adjust against a reference SPL meter if available (-15 to +15 dB).",
+                        text = "Adjust against a reference SPL meter if available (-20 to +20 dB). Saved on this device.",
                         style = typography.label,
                         color = colors.muted
                     )
+                    Spacer(Modifier.height(spacing.md))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "A-weighting",
+                                style = typography.panelTitle,
+                                color = colors.ink
+                            )
+                            Text(
+                                text = "Human-hearing curve (dBA). Off by default; low frequencies read lower when on.",
+                                style = typography.label,
+                                color = colors.muted
+                            )
+                        }
+                        InkSwitch(
+                            checked = aWeightingEnabled,
+                            onCheckedChange = { enabled ->
+                                aWeightingEnabled = enabled
+                                // A new filter state starts on the next frame;
+                                // restart capture so no stale unweighted tail
+                                // leaks into the weighted stream.
+                                if (isListening) startAudioCapture()
+                            },
+                            testTag = "sound_a_weighting_switch"
+                        )
+                    }
                 }
             }
 
@@ -545,12 +607,23 @@ fun SoundMeterScreen(
     }
 }
 
+/**
+ * W5.6 — 48 kHz, least-processed source (UNPROCESSED when supported,
+ * else MIC with AGC/NS/AEC disabled), 125 ms windows at 8 Hz, displayed
+ * dB = dBFS + 90 (+ calibration offset applied by the caller). Optional
+ * A-weighting biquad cascade (off by default). There is deliberately NO
+ * synthetic-dB fallback: if the microphone cannot be opened, the caller
+ * gets an error state instead of invented numbers.
+ */
 private suspend fun runSoundMeterLoop(
-    context: Context,
+    audioManager: AudioManager?,
+    aWeightingEnabled: () -> Boolean,
     onFrame: (Float) -> Unit,
     onError: (String) -> Unit
 ) = withContext(Dispatchers.IO) {
-    val sampleRate = 44_100
+    val sampleRate = 48_000
+    // One 125 ms window = 6000 samples at 48 kHz -> one frame per window.
+    val windowSamples = sampleRate / 8
     val minBuf = runCatching {
         AudioRecord.getMinBufferSize(
             sampleRate,
@@ -560,65 +633,68 @@ private suspend fun runSoundMeterLoop(
     }.getOrDefault(-1)
 
     if (minBuf <= 0) {
-        // Headless/Robolectric fallback when AudioRecord hardware buffer isn't backed
-        var tick = 0
-        while (isActive) {
-            val syntheticDb = 38f + ((tick % 5) * 1.4f)
-            withContext(Dispatchers.Main) { onFrame(syntheticDb) }
-            tick += 1
-            delay(250L)
-        }
-        return@withContext
-    }
-
-    val bufferSize = (minBuf * 2).coerceAtLeast(2048)
-    val recorder = runCatching {
-        @Suppress("MissingPermission")
-        AudioRecord(
-            MediaRecorder.AudioSource.MIC,
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            bufferSize
-        )
-    }.getOrElse { err ->
         withContext(Dispatchers.Main) {
-            onError(err.message ?: "Unable to open microphone audio stream.")
+            onError("Microphone unavailable: this device reports no usable audio input buffer.")
         }
         return@withContext
     }
 
-    if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-        runCatching { recorder.release() }
-        // Fallback gently if running in unit test environment without audio hardware
-        var tick = 0
-        while (isActive) {
-            val syntheticDb = 40f + ((tick % 4) * 1.2f)
-            withContext(Dispatchers.Main) { onFrame(syntheticDb) }
-            tick += 1
-            delay(250L)
+    val recorder = openRawAudioRecord(
+        audioManager = audioManager,
+        sampleRate = sampleRate,
+        bufferSizeBytes = (minBuf * 2).coerceAtLeast(windowSamples * 2)
+    )
+    if (recorder == null) {
+        withContext(Dispatchers.Main) {
+            onError("Could not open the microphone (UNPROCESSED/MIC). Check the permission and try again.")
         }
         return@withContext
     }
 
-    val buffer = ShortArray(1024)
+    val aWeighting = AWeightingFilter(sampleRate)
+    val window = ShortArray(windowSamples)
+    val readBuf = ShortArray(2048)
+    var filled = 0
     try {
         recorder.startRecording()
         while (isActive) {
-            val read = recorder.read(buffer, 0, buffer.size)
-            if (read > 0) {
-                var sumSq = 0.0
-                for (i in 0 until read) {
-                    val v = buffer[i].toDouble()
-                    sumSq += v * v
+            val read = recorder.read(readBuf, 0, readBuf.size)
+            if (read < 0) {
+                // ERROR_INVALID_OPERATION / ERROR_BAD_VALUE / ERROR_DEAD_OBJECT
+                withContext(Dispatchers.Main) {
+                    onError("Microphone stream interrupted (read error $read).")
                 }
-                val rms = sqrt(sumSq / read.toDouble()).coerceAtLeast(1.0)
-                val dbfs = 20.0 * log10(rms / 32_767.0)
-                // Approximate SPL mapping from dBFS (calibrated anchor ~94 dB at 0 dBFS, -60 -> ~34 dB)
-                val approxSpl = (dbfs + 94.0).toFloat().coerceIn(20f, 120f)
-                withContext(Dispatchers.Main) { onFrame(approxSpl) }
+                return@withContext
             }
-            delay(80L)
+            if (read == 0) {
+                delay(10L)
+                continue
+            }
+            var offset = 0
+            while (offset < read && filled < windowSamples) {
+                val take = minOf(read - offset, windowSamples - filled)
+                readBuf.copyInto(window, filled, offset, offset + take)
+                filled += take
+                offset += take
+            }
+            if (filled < windowSamples) continue
+            filled = 0
+            // One 125 ms frame.
+            val useAWeighting = aWeightingEnabled()
+            var sumSq = 0.0
+            for (i in 0 until windowSamples) {
+                val v = if (useAWeighting) {
+                    aWeighting.process(window[i].toFloat() / Short.MAX_VALUE).toDouble()
+                } else {
+                    window[i].toDouble() / Short.MAX_VALUE
+                }
+                sumSq += v * v
+            }
+            val rms = sqrt(sumSq / windowSamples).coerceAtLeast(1e-5)
+            val dbfs = 20.0 * log10(rms)
+            // Prompt anchor: displayed dB = dBFS + 90 (offset added by caller).
+            val approxSpl = (dbfs + 90.0).toFloat().coerceIn(20f, 120f)
+            withContext(Dispatchers.Main) { onFrame(approxSpl) }
         }
     } catch (t: Throwable) {
         withContext(Dispatchers.Main) {

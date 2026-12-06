@@ -48,7 +48,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.model.CleanCategory
 import com.shabab.rubidium.data.model.CleanCategoryId
 import com.shabab.rubidium.data.model.CleanPhase
@@ -270,6 +270,7 @@ fun CleanScreen(
                     onUndo = viewModel::undoClean,
                     onShare = viewModel::shareSummary,
                     onDone = viewModel::finishSuccess,
+                    onEmptyTrash = viewModel::emptyTrashNow,
                     onActionSuggestion = viewModel::triggerSuggestion
                 )
             }
@@ -280,6 +281,7 @@ fun CleanScreen(
         CleanConfirmSheet(
             selectedCategories = uiState.selectedCategories,
             totalBytes = uiState.selectedBytes,
+            subtitle = uiState.confirmSubtitle,
             onConfirm = viewModel::startCleaning,
             onDismiss = viewModel::dismissConfirmSheet
         )
@@ -374,8 +376,11 @@ private fun CleanCategoryRowItem(
     } else {
         "0 B"
     }
-    val subtitleText = if (category.id.isDuplicateLink) {
-        "${category.itemCount} items · Open Finder"
+    val subtitleText = if (category.subtitleOverride != null) {
+        category.subtitleOverride
+    } else if (category.id.isLinkOnly) {
+        val destination = if (category.id.isDuplicateLink) "Finder" else "Apps"
+        "${category.itemCount} items · Open $destination"
     } else if (category.sizeBytes > 0L) {
         "Estimated · ${category.itemCount} items · ${category.id.subtitle}"
     } else {
@@ -391,7 +396,7 @@ private fun CleanCategoryRowItem(
             onClick = onRowClick,
             testTag = "clean_cat_${category.id.name.lowercase()}",
             hue = hue,
-            selected = category.enabled && category.sizeBytes > 0L,
+            selected = !category.id.isLinkOnly && category.enabled && category.sizeBytes > 0L,
             trailingContent = {
                 Text(
                     text = sizeLabel,
@@ -401,10 +406,10 @@ private fun CleanCategoryRowItem(
                     softWrap = false
                 )
                 Spacer(Modifier.width(spacing.sm))
-                if (category.id.isDuplicateLink) {
+                if (category.id.isLinkOnly) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = "Open Duplicate Finder",
+                        contentDescription = if (category.id.isDuplicateLink) "Open Duplicate Finder" else "Open Apps",
                         tint = colors.ink
                     )
                 } else {
@@ -475,6 +480,7 @@ private fun CleanCategoryRowItem(
 private fun CleanConfirmSheet(
     selectedCategories: List<CleanCategory>,
     totalBytes: Long,
+    subtitle: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -486,7 +492,7 @@ private fun CleanConfirmSheet(
     Sheet(
         onDismiss = onDismiss,
         title = "Clean · Estimated ${Formatters.formatBytes(totalBytes)}",
-        subtitle = "Moved to trash for 30 days",
+        subtitle = subtitle,
         accentColor = accent
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {

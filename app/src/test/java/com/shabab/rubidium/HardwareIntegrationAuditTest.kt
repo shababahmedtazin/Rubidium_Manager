@@ -314,6 +314,106 @@ class HardwareIntegrationAuditTest {
     }
 
     @Test
+    fun `W6 item 10 - connection tests write TestResult and Wizard auto-skips absent connection hardware`() {
+        val prefs = FakePrefsRepo()
+        // Simulate a phone with no NFC, no Bluetooth adapter, no wireless-charging
+        // coil and no charger test hardware. The override feeds the exact code
+        // path the wizard queues use (supportedItems), so the queue assertions
+        // below pin the auto-skip wiring for the Connections group.
+        val absent = setOf("nfc", "wireless_charging", "bluetooth_module", "charger")
+        val testRepo = DataStoreTestRepository(
+            preferencesRepository = prefs,
+            unsupportedTestIdsOverride = absent
+        )
+        val labRepo = FakeLabRepository(preferencesRepository = prefs, testRepository = testRepo)
+        val vm = HardwareTestsViewModel(labRepo, testRepo)
+
+        composeRule.setContent {
+            val metalEnv = rememberAtomicMetalEnvironment()
+            val baseDensity = LocalDensity.current
+            RubidiumTheme(packId = ThemePackIds.PAPER, appearanceMode = AppearanceMode.LIGHT) {
+                CompositionLocalProvider(
+                    LocalDensity provides Density(baseDensity.density, fontScale = 1.5f),
+                    LocalAtomicMetalEnvironment provides metalEnv
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(360.dp)
+                            .height(820.dp)
+                            .background(RubidiumTheme.colors.paper)
+                    ) {
+                        HardwareTestsScreen(
+                            viewModel = vm,
+                            onBack = {},
+                            onOpenReportBuilder = {},
+                            onShowSnackbar = {}
+                        )
+                    }
+                }
+            }
+        }
+
+        // 44 catalog tests - 4 absent = 40 supported.
+        pumpUntil { vm.moduleState.value is ResourceState.Success && vm.suiteState.value.totalCount == 40 }
+
+        // 1. The W6.6 connection tests exist in the catalog's Connections group.
+        val connectionIds = HardwareTestCatalog.definitions
+            .filter { it.group == TestGroup.CONNECTIONS }
+            .map { it.id }
+        listOf(
+            "wifi_module", "bluetooth_module", "gps", "cellular_sim",
+            "call_function", "nfc", "charger", "wireless_charging"
+        ).forEach { assertTrue("W6.6 test $it missing from catalog", connectionIds.contains(it)) }
+
+        // 2. Absent hardware reads NotSupported in the hub; present hardware stays supported.
+        val items = vm.suiteState.value.items.associateBy { it.def.id }
+        absent.forEach { id ->
+            assertFalse("isTestSupported($id) should be false", testRepo.isTestSupported(id))
+            assertEquals(TestStatus.NOT_SUPPORTED, items.getValue(id).effectiveStatus)
+        }
+        listOf("wifi_module", "gps", "cellular_sim", "call_function", "usb").forEach { id ->
+            assertTrue("isTestSupported($id) should be true", testRepo.isTestSupported(id))
+            assertTrue(items.getValue(id).isSupported)
+        }
+
+        // 3. Wizard auto-skip: FULL queue drops the absent four (40 supported
+        // - 4 Performance = 36) but keeps every supported connection test.
+        val fullQueue = vm.queueForPreset(DiagnosticPreset.FULL)
+        assertEquals(36, fullQueue.size)
+        absent.forEach { assertFalse("FULL queue should auto-skip $it", fullQueue.contains(it)) }
+        listOf("wifi_module", "gps", "cellular_sim", "call_function", "usb").forEach {
+            assertTrue("FULL queue should keep $it", fullQueue.contains(it))
+        }
+
+        // 4. Quick check drops the absent charger (13 - 1 = 12).
+        val quickQueue = vm.queueForPreset(DiagnosticPreset.QUICK_CHECK)
+        assertEquals(12, quickQueue.size)
+        assertFalse(quickQueue.contains("charger"))
+
+        // 5. A connection test writes its TestResult through the ViewModel —
+        // the exact path the TestScaffold onComplete uses.
+        vm.startSingleTest("wifi_module")
+        vm.recordStepResult(
+            TestStatus.PASS,
+            note = "Wi-Fi connected & HTTP reachable (18 ms)",
+            measuredValues = mapOf("rssi" to "-52 dBm", "latencyMs" to "18 ms")
+        )
+        pumpUntil {
+            vm.suiteState.value.items.first { it.def.id == "wifi_module" }.latestResult?.status == TestStatus.PASS
+        }
+        val wifiResult = vm.suiteState.value.items.first { it.def.id == "wifi_module" }.latestResult
+        assertEquals("wifi_module", wifiResult?.testId)
+        assertEquals("18 ms", wifiResult?.measuredValues?.get("latencyMs"))
+
+        // 6. Recording a result for absent hardware coerces to NOT_SUPPORTED, never PASS.
+        vm.startSingleTest("nfc")
+        vm.recordStepResult(TestStatus.PASS, note = "should coerce to NotSupported")
+        pumpUntil {
+            vm.suiteState.value.items.first { it.def.id == "nfc" }.latestResult?.status == TestStatus.NOT_SUPPORTED
+        }
+    }
+
+    @Test
     fun `Summary and ReportBuilder display Performance results, measured sensor values, and Condition report link`() {
         val prefs = FakePrefsRepo()
         val testRepo = DataStoreTestRepository(preferencesRepository = prefs)

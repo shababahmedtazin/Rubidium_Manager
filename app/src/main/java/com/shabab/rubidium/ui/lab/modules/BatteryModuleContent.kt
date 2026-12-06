@@ -8,6 +8,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -34,6 +36,9 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -56,6 +61,7 @@ import com.shabab.rubidium.data.model.ChargingSpan
 import com.shabab.rubidium.data.model.LabAvailability
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.Dialog
+import com.shabab.rubidium.ui.design.modifiers.controlOutline
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
 import com.shabab.rubidium.ui.design.components.InkSlider
@@ -556,10 +562,21 @@ internal fun BatteryChargeLimitCard(
 }
 
 @Composable
+/**
+ * W9.3 — the confirm dialog now carries an "Also clear health
+ * history" checkbox: without it the baselines survive the reset, with
+ * it they are cleared too. The checkbox uses the app's custom
+ * check-box visual (HardwareTestsScreen pattern).
+ */
 internal fun BatteryResetStatsConfirmDialog(
-    onConfirm: () -> Unit,
+    onConfirm: (clearHealthHistory: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val colors = RubidiumTheme.colors
+    val spacing = RubidiumTheme.spacing
+    val sizes = RubidiumTheme.sizes
+    val typography = RubidiumTheme.typography
+    var clearHealthHistory by remember { mutableStateOf(false) }
     Dialog(
         title = "Reset session stats?",
         subtitle = "Clears Screen-on time, drain/hr, deep-sleep ratio, and session current log back to zero.",
@@ -569,7 +586,7 @@ internal fun BatteryResetStatsConfirmDialog(
                 text = "Reset stats",
                 testTag = "battery_reset_confirm_btn",
                 variant = InkButtonVariant.INK,
-                onClick = onConfirm
+                onClick = { onConfirm(clearHealthHistory) }
             )
         },
         dismissButton = {
@@ -580,7 +597,50 @@ internal fun BatteryResetStatsConfirmDialog(
                 onClick = onDismiss
             )
         }
-    ) {}
+    ) {
+        val boxShape = RoundedCornerShape(RubidiumTheme.radii.badge)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { clearHealthHistory = !clearHealthHistory }
+                .testTag("battery_reset_clear_health_row"),
+            horizontalArrangement = Arrangement.spacedBy(spacing.md),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(sizes.appCheckboxSize)
+                    .clip(boxShape)
+                    .background(
+                        if (clearHealthHistory) colors.hardwareHue else colors.well,
+                        boxShape
+                    )
+                    .controlOutline(boxShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (clearHealthHistory) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Selected",
+                        tint = colors.onHue(colors.hardwareHue),
+                        modifier = Modifier.size(sizes.iconSm)
+                    )
+                }
+            }
+            Text(
+                text = "Also clear health history",
+                style = typography.body,
+                color = colors.ink,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Spacer(Modifier.height(spacing.xs))
+        Text(
+            text = "Health baselines are kept unless this is checked. The health estimate itself comes from sessions, so it resets either way.",
+            style = typography.label,
+            color = colors.muted
+        )
+    }
 }
 
 internal fun formatSignedMa(currentMa: Int): String = if (currentMa >= 0) {

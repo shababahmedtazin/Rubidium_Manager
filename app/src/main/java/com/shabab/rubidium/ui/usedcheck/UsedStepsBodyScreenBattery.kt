@@ -47,6 +47,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.shabab.rubidium.data.DataStorePreferencesRepository
+import com.shabab.rubidium.data.UtilityRepository
 import com.shabab.rubidium.data.fake.FakeUtilityRepository
 import com.shabab.rubidium.data.model.BatteryVerdictTier
 import com.shabab.rubidium.data.model.HardwareTestCatalog
@@ -359,7 +360,9 @@ internal fun BatteryVerdictStepContent(
     onSetStatus: (itemId: String, status: UsedCheckStatus) -> Unit,
     onRunChargeCheckItem: (UsedCheckItemDef) -> Unit,
     onShowMessage: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** W10.4 — the real utility repository (charger readings are DataStore-persisted). Null = preview fallback. */
+    utilityRepository: UtilityRepository? = null
 ) {
     val context = LocalContext.current
     val colors = RubidiumTheme.colors
@@ -374,6 +377,7 @@ internal fun BatteryVerdictStepContent(
         BatteryVerdictTier.GOOD -> colors.cleanHue
         BatteryVerdictTier.FAIR -> colors.filesHue
         BatteryVerdictTier.REPLACE_SOON -> colors.danger
+        BatteryVerdictTier.NEEDS_TEST -> colors.warn
     }
 
     Column(
@@ -397,8 +401,12 @@ internal fun BatteryVerdictStepContent(
                     )
                     Spacer(Modifier.height(spacing.xs))
                     Numeral(
-                        text = "${verdict.healthPercent}",
-                        unit = "% · ${verdict.cycles} cycles",
+                        text = verdict.healthPercent?.toString() ?: "—",
+                        unit = when {
+                            verdict.healthPercent == null -> "No estimate yet"
+                            verdict.cycles == null -> "% · cycles unknown"
+                            else -> "% · ${verdict.cycles} cycles"
+                        },
                         size = NumeralSize.TITLE_32,
                         color = colors.ink
                     )
@@ -417,13 +425,18 @@ internal fun BatteryVerdictStepContent(
                 style = typography.body,
                 color = colors.ink
             )
-            Spacer(Modifier.height(spacing.xs))
-            Text(
-                text = verdict.ageReplacementNote,
-                style = typography.label,
-                color = colors.muted,
-                modifier = Modifier.testTag("used_check_battery_100_note")
-            )
+            // W10.4 — the replaced-battery note is conditional (only
+            // when the evidence supports it); an empty note renders
+            // nothing instead of a blank line.
+            if (verdict.ageReplacementNote.isNotBlank()) {
+                Spacer(Modifier.height(spacing.xs))
+                Text(
+                    text = verdict.ageReplacementNote,
+                    style = typography.label,
+                    color = colors.muted,
+                    modifier = Modifier.testTag("used_check_battery_100_note")
+                )
+            }
 
             Spacer(Modifier.height(spacing.md))
             InkButton(
@@ -458,7 +471,9 @@ internal fun BatteryVerdictStepContent(
             factory = remember(context) {
                 val prefsRepo = DataStorePreferencesRepository(context.applicationContext)
                 ChargerTesterViewModel.Factory(
-                    utilityRepository = FakeUtilityRepository(prefsRepo),
+                    // W10.4 — the real repository (DataStore-persisted
+                    // readings); the bare fake is only the preview fallback.
+                    utilityRepository = utilityRepository ?: FakeUtilityRepository(prefsRepo),
                     preferencesRepository = prefsRepo
                 )
             }

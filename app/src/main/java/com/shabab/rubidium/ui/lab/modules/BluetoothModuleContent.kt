@@ -1,7 +1,10 @@
 package com.shabab.rubidium.ui.lab.modules
 
+import android.bluetooth.BluetoothAdapter
 import android.content.Intent
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +43,7 @@ import com.shabab.rubidium.data.model.BluetoothDeviceIconKind
 import com.shabab.rubidium.data.model.BluetoothTelemetry
 import com.shabab.rubidium.data.model.LabAvailability
 import com.shabab.rubidium.ui.design.RubidiumTheme
+import com.shabab.rubidium.ui.design.components.EmptyState
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
 import com.shabab.rubidium.ui.design.components.Numeral
@@ -68,9 +72,16 @@ fun BluetoothPlateHero(
     val fg = LocalContentColor.current
     val isUnsupported = availability is LabAvailability.Unsupported
 
+    // W6.2 — the hero reports the real adapter state. The Bluetooth
+    // version is not shown: Android does not expose it, and the reader
+    // reports that honestly instead of inventing a version.
+    val stateLabel = when {
+        isUnsupported -> "—"
+        bt.isEnabled -> "On"
+        else -> "Off"
+    }
     Numeral(
-        text = if (isUnsupported) "—" else "On",
-        unit = if (isUnsupported) null else "BT 5.4",
+        text = stateLabel,
         size = NumeralSize.TITLE_32,
         color = fg
     )
@@ -79,7 +90,7 @@ fun BluetoothPlateHero(
         text = if (isUnsupported) {
             "Not on this device"
         } else {
-            "${bt.btVersion} · ${bt.connectedDevices.size} connected"
+            "${bt.connectedDevices.size} connected · ${bt.pairedDevices.size} paired"
         },
         style = typography.label,
         color = colors.mutedOn(colors.hardwareHue, fg)
@@ -99,14 +110,63 @@ fun LazyListScope.bluetoothModuleItems(
 
     if (!bt.hasScanPermission && bt.availability is LabAvailability.Available) {
         item(key = "bt_local_permission_banner") {
+            // W6.2 — the system dialog is launched from here, not from the
+            // repository: BLUETOOTH_SCAN + BLUETOOTH_CONNECT together.
+            val permissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestMultiplePermissions()
+            ) { results ->
+                val granted = results.values.any { it }
+                if (granted) {
+                    onGrantPermission()
+                    onShowToast("Bluetooth permission granted")
+                } else {
+                    onShowToast("Permission denied — adapter info and LE features still work")
+                }
+            }
             AvailabilityBanner(
                 availability = LabAvailability.NeedsPermission(
                     permissionType = "Bluetooth Scan / Connect",
                     reason = "Android 12+ requires Bluetooth nearby permission before discovering new peripherals.",
-                    worksWithoutIt = "Adapter version, LE Audio capabilities, and supported profiles stay visible."
+                    worksWithoutIt = "Adapter state and LE features stay visible; device lists and profile chips need the permission."
                 ),
-                onGrantPermission = onGrantPermission,
+                onGrantPermission = {
+                    permissionLauncher.launch(
+                        arrayOf(
+                            android.Manifest.permission.BLUETOOTH_SCAN,
+                            android.Manifest.permission.BLUETOOTH_CONNECT
+                        )
+                    )
+                },
                 testTag = "bt_permission_banner"
+            )
+        }
+    }
+
+    // W6.2 — Bluetooth off: EmptyState with a button that asks the system
+    // to enable it. adapter.enable() is never called (removed API).
+    if (!bt.isEnabled) {
+        item(key = "bt_off_state") {
+            val enableLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.StartActivityForResult()
+            ) {
+                // The next telemetry tick re-reads the adapter state.
+                onShowToast("Bluetooth state updated")
+            }
+            EmptyState(
+                title = "Bluetooth is off",
+                subtitle = "Turn Bluetooth on to see connected and paired devices and to scan nearby.",
+                accentColor = RubidiumTheme.colors.hardwareHue,
+                actionLabel = "Turn on Bluetooth",
+                actionTestTag = "bt_enable_btn",
+                onAction = {
+                    runCatching {
+                        enableLauncher.launch(
+                            Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)
+                        )
+                    }.onFailure {
+                        onShowToast("Could not open Bluetooth settings")
+                    }
+                }
             )
         }
     }
@@ -128,12 +188,15 @@ fun LazyListScope.bluetoothModuleItems(
                     variant = InkButtonVariant.SIGNAL,
                     hue = colors.hardwareHue,
                     icon = Icons.Rounded.BluetoothSearching,
+                    // W6.2 — one scan at a time; the button stays disabled
+                    // for the 10 s scan and the results stream in below.
+                    enabled = !bt.isScanning,
                     onClick = {
                         if (!bt.hasScanPermission) {
                             onRequestScanWithBanner()
                         } else {
                             onScanNearby()
-                            onShowToast("Bluetooth LE scan complete")
+                            onShowToast("Scanning…")
                         }
                     }
                 )
@@ -284,6 +347,40 @@ fun LazyListScope.bluetoothModuleItems(
             }
         }
     }
+
+    // W6.2 — scan results, at the end like the Wi-Fi module's nearby
+    // list. Shown while scanning or when results exist; the address is
+    // never shown, only name, type and live RSSI.
+    if (bt.isScanning || bt.nearbyScanResults.isNotEmpty()) {
+        item(key = "bt_scan_results_group") {
+            val colors = RubidiumTheme.colors
+            val spacing = RubidiumTheme.spacing
+            val typography = RubidiumTheme.typography
+            val fg = LocalContentColor.current
+            SpecGroup(
+                title = "Nearby devices (${bt.nearbyScanResults.size})",
+                testTag = "bt_group_scan_results"
+            ) {
+                if (bt.nearbyScanResults.isEmpty()) {
+                    Text(
+                        text = "Scanning… nearby devices will appear here.",
+                        style = typography.label,
+                        color = colors.mutedOn(colors.hardwareHue, fg)
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(spacing.xs)) {
+                        for (device in bt.nearbyScanResults) {
+                            BluetoothDeviceRow(
+                                device = device,
+                                isLimited = bt.availability is LabAvailability.Limited,
+                                onShowToast = onShowToast
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -301,8 +398,13 @@ private fun BluetoothDeviceRow(
     val triggerHaptic = rememberInstrumentHaptic()
 
     val icon = btDeviceIcon(device.iconKind)
+    // W6.2 — blank parts are skipped: in real mode a device with no
+    // known profiles shows its type (or nothing) instead of a stray
+    // separator, and the device type is shown alongside the profiles.
     val subParts = buildList {
-        add(device.profiles.joinToString(", "))
+        val profiles = device.profiles.joinToString(", ")
+        if (profiles.isNotBlank()) add(profiles)
+        if (device.deviceType.isNotBlank()) add(device.deviceType)
         if (device.activeCodec != null) add(device.activeCodec)
         if (!isLimited && device.rssiDbm != null) add("${device.rssiDbm} dBm")
     }.joinToString(" · ")
@@ -414,6 +516,12 @@ private fun btDeviceIcon(kind: BluetoothDeviceIconKind): ImageVector = when (kin
     BluetoothDeviceIconKind.SPEAKER -> Icons.Rounded.Speaker
     BluetoothDeviceIconKind.CONTROLLER -> Icons.Rounded.SportsEsports
     BluetoothDeviceIconKind.CAR -> Icons.Rounded.DirectionsCar
+    // W6.2 — new kinds for the major device classes the old five
+    // could not label honestly.
+    BluetoothDeviceIconKind.PHONE -> Icons.Rounded.Smartphone
+    BluetoothDeviceIconKind.COMPUTER -> Icons.Rounded.Computer
+    BluetoothDeviceIconKind.HEALTH -> Icons.Rounded.Favorite
+    BluetoothDeviceIconKind.OTHER -> Icons.Rounded.Devices
 }
 
 @Composable

@@ -116,6 +116,28 @@ data class HardwareTestSuiteState(
     val notSupportedCount: Int get() = items.count { it.effectiveStatus == TestStatus.NOT_SUPPORTED }
     val failedTestIds: List<String> get() = supportedItems.filter { it.effectiveStatus == TestStatus.FAIL }.map { it.def.id }
     val supportedQueueIds: List<String> get() = supportedItems.map { it.def.id }
+    /** Supported sensor-group tests, catalog order — the "Test all sensors" chain. */
+    val sensorQueueIds: List<String>
+        get() = supportedItems
+            .filter { it.def.group == TestGroup.SENSORS }
+            .map { it.def.id }
+    /**
+     * Supported tests in one catalog [group], catalog order — the
+     * queue a Diagnose "Test one part" tile starts.
+     */
+    fun groupQueueIds(group: TestGroup): List<String> =
+        supportedItems.filter { it.def.group == group }.map { it.def.id }
+    /**
+     * Queue from an explicit list of test ids (e.g. the Cameras
+     * tile: camera preview + flashlight, which no single catalog
+     * group covers). Ids that are not in the catalog or not
+     * supported on this device are dropped, order preserved.
+     */
+    fun testIdsQueue(testIds: List<String>): List<String> =
+        testIds.filter { id ->
+            HardwareTestCatalog.findById(id) != null &&
+                supportedItems.any { it.def.id == id }
+        }
     val fullDiagnosticQueueIds: List<String>
         get() = supportedItems
             .filter { it.def.group != TestGroup.PERFORMANCE }
@@ -148,6 +170,15 @@ object HardwareTestCatalog {
         "fingerprint",
         "charger"
     )
+
+    /**
+     * The Cameras tile runs these two tests as one queue: the camera
+     * preview test (lens switching + focus) and the flashlight test.
+     * camera_preview is catalog-grouped under CONNECTIONS and
+     * flashlight under SOUND_AND_FEEL, so no single TestGroup covers
+     * the tile — the queue is the grouping.
+     */
+    val CAMERA_TEST_IDS: List<String> = listOf("camera_preview", "flashlight")
     val definitions: List<HardwareTestDef> = listOf(
         // Screen (7)
         HardwareTestDef(

@@ -1,7 +1,13 @@
 package com.shabab.rubidium.ui.usedphone
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -9,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -16,6 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.TrendingDown
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -27,10 +36,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shabab.rubidium.data.model.BatteryHistoryFilter
+import com.shabab.rubidium.data.model.BatterySessionKind
+import com.shabab.rubidium.data.model.BatterySessionRecord
 import com.shabab.rubidium.data.model.ResourceState
+import com.shabab.rubidium.domain.Formatters
 import com.shabab.rubidium.ui.design.RubidiumTheme
+import com.shabab.rubidium.ui.design.components.Dialog
 import com.shabab.rubidium.ui.design.components.EmptyState
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
@@ -47,180 +64,20 @@ import com.shabab.rubidium.ui.design.components.StateContainer
 import com.shabab.rubidium.ui.design.lab.LabPill
 import com.shabab.rubidium.ui.design.lab.SpecRow
 import com.shabab.rubidium.ui.design.shapes.RubidiumShape
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import java.util.Locale
 
 const val ROUTE_BATTERY_HISTORY = "battery-history"
-
-enum class BatterySessionKind(val label: String) {
-    CHARGE("Charge"),
-    DISCHARGE("Discharge")
-}
-
-enum class BatteryHistoryFilter(val label: String) {
-    ALL("All"),
-    CHARGES("Charges"),
-    DISCHARGES("Discharges")
-}
-
-data class BatterySessionRecord(
-    val id: String,
-    val kind: BatterySessionKind,
-    val whenLabel: String,
-    val fromPercent: Int,
-    val toPercent: Int,
-    val durationLabel: String,
-    val avgWatts: Float?,
-    val avgDrainPerHour: Float?,
-    val peakTempCelsius: Float,
-    val estimatedWearPercent: Float,
-    val curvePoints: List<Float>
-) {
-    val spanSummary: String
-        get() = "$fromPercent% to $toPercent%"
-
-    val cappedCurvePoints: List<Float>
-        get() = curvePoints.takeLast(120)
-}
-
-interface BatteryHistoryRepository {
-    fun observeSessions(): Flow<ResourceState<List<BatterySessionRecord>>>
-    suspend fun refresh()
-}
-
-@OptIn(ExperimentalCoroutinesApi::class)
-class FakeBatteryHistoryRepository : BatteryHistoryRepository {
-    private val refreshTick = MutableStateFlow(0)
-
-    override fun observeSessions(): Flow<ResourceState<List<BatterySessionRecord>>> =
-        refreshTick.asStateFlow().flatMapLatest {
-            flow {
-                emit(ResourceState.Loading)
-                delay(200)
-                emit(ResourceState.Success(buildFakeSessions()))
-            }
-        }
-
-    override suspend fun refresh() {
-        refreshTick.value += 1
-    }
-
-    private fun buildFakeSessions(): List<BatterySessionRecord> = listOf(
-        BatterySessionRecord(
-            id = "sess_1",
-            kind = BatterySessionKind.DISCHARGE,
-            whenLabel = "Today · 07:15 → Now",
-            fromPercent = 100,
-            toPercent = 64,
-            durationLabel = "12h 00m",
-            avgWatts = null,
-            avgDrainPerHour = 3.0f,
-            peakTempCelsius = 34.8f,
-            estimatedWearPercent = 0.04f,
-            curvePoints = List(24) { i -> 100f - i * (36f / 23f) - if (i in 6..10) 2f else 0f }
-        ),
-        BatterySessionRecord(
-            id = "sess_2",
-            kind = BatterySessionKind.CHARGE,
-            whenLabel = "Today · 05:54 → 07:12",
-            fromPercent = 22,
-            toPercent = 100,
-            durationLabel = "1h 18m",
-            avgWatts = 24.5f,
-            avgDrainPerHour = null,
-            peakTempCelsius = 37.2f,
-            estimatedWearPercent = 0.08f,
-            curvePoints = List(24) { i ->
-                val t = i / 23f
-                // Realistic CC/CV curve tapering near 100%
-                val eased = 1f - (1f - t) * (1f - t)
-                22f + eased * 78f
-            }
-        ),
-        BatterySessionRecord(
-            id = "sess_3",
-            kind = BatterySessionKind.DISCHARGE,
-            whenLabel = "Yesterday · 10:20 → 23:40",
-            fromPercent = 96,
-            toPercent = 22,
-            durationLabel = "13h 20m",
-            avgWatts = null,
-            avgDrainPerHour = 5.5f,
-            peakTempCelsius = 36.4f,
-            estimatedWearPercent = 0.06f,
-            curvePoints = List(24) { i -> 96f - i * (74f / 23f) }
-        ),
-        BatterySessionRecord(
-            id = "sess_4",
-            kind = BatterySessionKind.CHARGE,
-            whenLabel = "Yesterday · 08:45 → 09:32",
-            fromPercent = 34,
-            toPercent = 96,
-            durationLabel = "47m",
-            avgWatts = 29.8f,
-            avgDrainPerHour = null,
-            peakTempCelsius = 39.1f,
-            estimatedWearPercent = 0.07f,
-            curvePoints = List(20) { i ->
-                val t = i / 19f
-                34f + (1f - (1f - t) * (1f - t)) * 62f
-            }
-        ),
-        BatterySessionRecord(
-            id = "sess_5",
-            kind = BatterySessionKind.DISCHARGE,
-            whenLabel = "2 days ago · Overnight idle",
-            fromPercent = 41,
-            toPercent = 34,
-            durationLabel = "7h 10m",
-            avgWatts = null,
-            avgDrainPerHour = 0.9f,
-            peakTempCelsius = 27.6f,
-            estimatedWearPercent = 0.01f,
-            curvePoints = List(16) { i -> 41f - i * (7f / 15f) }
-        ),
-        BatterySessionRecord(
-            id = "sess_6",
-            kind = BatterySessionKind.CHARGE,
-            whenLabel = "3 days ago · Top-up",
-            fromPercent = 48,
-            toPercent = 82,
-            durationLabel = "26m",
-            avgWatts = 26.2f,
-            avgDrainPerHour = null,
-            peakTempCelsius = 35.9f,
-            estimatedWearPercent = 0.03f,
-            curvePoints = List(16) { i -> 48f + (i / 15f) * 34f }
-        )
-    )
-}
 
 @Composable
 fun BatteryHistoryScreen(
     onBack: () -> Unit,
     onShowSnackbar: (String) -> Unit,
     modifier: Modifier = Modifier,
-    repository: BatteryHistoryRepository = remember { FakeBatteryHistoryRepository() }
+    viewModel: BatteryHistoryViewModel,
+    onShowUndoSnackbar: (String, String, () -> Unit) -> Unit = { _, _, _ -> }
 ) {
-    val scope = rememberCoroutineScope()
-    val sessionsFlow = remember(repository, scope) {
-        repository.observeSessions()
-            .stateIn(
-                scope = scope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = ResourceState.Loading
-            )
-    }
-    val state by sessionsFlow.collectAsStateWithLifecycle()
+    val state by viewModel.state.collectAsStateWithLifecycle()
 
     val colors = RubidiumTheme.colors
     val spacing = RubidiumTheme.spacing
@@ -229,6 +86,7 @@ fun BatteryHistoryScreen(
 
     var filter by rememberSaveable { mutableStateOf(BatteryHistoryFilter.ALL) }
     var selectedSession by remember { mutableStateOf<BatterySessionRecord?>(null) }
+    var showClearConfirm by rememberSaveable { mutableStateOf(false) }
     val filterOptions = remember { BatteryHistoryFilter.entries.map { it to it.label } }
 
     BackHandler(enabled = selectedSession != null) {
@@ -237,7 +95,7 @@ fun BatteryHistoryScreen(
 
     InkLazyScaffold(
         title = "Battery History",
-        overline = "Charge & discharge sessions · Fake data",
+        overline = "Charge & discharge sessions",
         plateHue = accent,
         titleTestTag = "battery_history_title",
         includeDockClearance = false,
@@ -258,7 +116,7 @@ fun BatteryHistoryScreen(
             item(key = "battery_history_state") {
                 StateContainer(
                     state = state,
-                    onRetry = { scope.launch { repository.refresh() } },
+                    onRetry = { viewModel.refresh() },
                     accentColor = accent
                 ) {}
             }
@@ -299,14 +157,69 @@ fun BatteryHistoryScreen(
                 }
 
                 items(filtered, key = { it.id }) { session ->
-                    BatterySessionCard(
-                        session = session,
-                        accent = accent,
-                        onClick = { selectedSession = session }
-                    )
+                    HistorySwipeToDeleteRow(
+                        onDelete = {
+                            viewModel.deleteSession(session.id) {
+                                onShowUndoSnackbar("Session deleted", "Undo") {
+                                    viewModel.undoDelete()
+                                }
+                            }
+                        }
+                    ) {
+                        BatterySessionCard(
+                            session = session,
+                            accent = accent,
+                            onClick = { selectedSession = session }
+                        )
+                    }
+                }
+
+                if (allSessions.isNotEmpty()) {
+                    item(key = "history_clear_all") {
+                        InkButton(
+                            text = "Clear history",
+                            testTag = "battery_history_clear_btn",
+                            variant = InkButtonVariant.QUIET,
+                            icon = Icons.Rounded.DeleteOutline,
+                            onClick = { showClearConfirm = true },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
         }
+    }
+
+    if (showClearConfirm) {
+        Dialog(
+            title = "Clear battery history?",
+            subtitle = "Every recorded charge and discharge session will be deleted. You can undo this right after.",
+            onDismiss = { showClearConfirm = false },
+            confirmButton = {
+                InkButton(
+                    text = "Clear history",
+                    testTag = "battery_history_clear_confirm",
+                    variant = InkButtonVariant.SIGNAL,
+                    hue = colors.danger,
+                    onClick = {
+                        showClearConfirm = false
+                        viewModel.clearAll { count ->
+                            onShowUndoSnackbar("$count sessions deleted", "Undo") {
+                                viewModel.undoDelete()
+                            }
+                        }
+                    }
+                )
+            },
+            dismissButton = {
+                InkButton(
+                    text = "Cancel",
+                    testTag = "battery_history_clear_cancel",
+                    variant = InkButtonVariant.QUIET,
+                    onClick = { showClearConfirm = false }
+                )
+            }
+        ) {}
     }
 
     selectedSession?.let { session ->
@@ -383,7 +296,25 @@ private fun BatterySessionCard(
                     } else if (!isCharge && session.avgDrainPerHour != null) {
                         append(String.format(Locale.US, " · −%.1f %%/h", session.avgDrainPerHour))
                     }
-                    append(String.format(Locale.US, " · %.2f%% est. wear (Estimated)", session.estimatedWearPercent))
+                    if (!isCharge && session.screenOnSharePercent != null) {
+                        append(
+                            String.format(
+                                Locale.US,
+                                " · %.0f%% screen on",
+                                session.screenOnSharePercent
+                            )
+                        )
+                    }
+                    if (session.estimatedWearPercent != null) {
+                        append(
+                            String.format(
+                                Locale.US,
+                                " · %.2f%% est. wear (Estimated)",
+                                session.estimatedWearPercent
+                            )
+                        )
+                    }
+                }
                 }
                 Text(
                     text = detailSummary,
@@ -437,10 +368,16 @@ private fun BatterySessionDetailSheet(
                     size = NumeralSize.TITLE_32,
                     color = colors.ink
                 )
-                LabPill(
-                    text = String.format(Locale.US, "%.2f%% wear (Estimated)", session.estimatedWearPercent),
-                    hue = colors.well
-                )
+                if (session.estimatedWearPercent != null) {
+                    LabPill(
+                        text = String.format(
+                            Locale.US,
+                            "%.2f%% wear (Estimated)",
+                            session.estimatedWearPercent
+                        ),
+                        hue = colors.well
+                    )
+                }
             }
 
             LineChart(
@@ -489,16 +426,31 @@ private fun BatterySessionDetailSheet(
                     onCopyFeedback = onCopyFeedback
                 )
             }
+            if (!isCharge && session.screenOnSharePercent != null) {
+                SpecRow(
+                    label = "Screen on share",
+                    value = String.format(Locale.US, "%.0f%%", session.screenOnSharePercent),
+                    onCopyFeedback = onCopyFeedback
+                )
+            }
             SpecRow(
                 label = "Peak thermistor",
-                value = String.format(Locale.US, "%.1f °C", session.peakTempCelsius),
+                value = session.peakTempCelsius?.let {
+                    Formatters.formatCelsius(it)
+                } ?: "—",
                 onCopyFeedback = onCopyFeedback
             )
-            SpecRow(
-                label = "Estimated cycle wear",
-                value = String.format(Locale.US, "%.2f%% (Estimated)", session.estimatedWearPercent),
-                onCopyFeedback = onCopyFeedback
-            )
+            if (session.estimatedWearPercent != null) {
+                SpecRow(
+                    label = "Estimated cycle wear",
+                    value = String.format(
+                        Locale.US,
+                        "%.2f%% (Estimated)",
+                        session.estimatedWearPercent
+                    ),
+                    onCopyFeedback = onCopyFeedback
+                )
+            }
         }
 
         Spacer(Modifier.height(spacing.gap))
@@ -510,5 +462,67 @@ private fun BatterySessionDetailSheet(
             onClick = onDismiss,
             modifier = Modifier.fillMaxWidth()
         )
+    }
+}
+
+/**
+ * W9.3 — swipe-to-delete row for one history session.
+ *
+ * Same drag pattern as [AppSwipeableRow] (Animatable + draggable):
+ * swiping left past [RubidiumDimensions.swipeActionThreshold] deletes
+ * the session; anything shorter snaps back. The card itself keeps its
+ * tap-to-open behaviour — only the horizontal drag is intercepted.
+ */
+@Composable
+private fun HistorySwipeToDeleteRow(
+    onDelete: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val colors = RubidiumTheme.colors
+    val spacing = RubidiumTheme.spacing
+    val sizes = RubidiumTheme.sizes
+    val typography = RubidiumTheme.typography
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val offsetX = remember { Animatable(0f) }
+    val deleteThresholdPx = with(density) { sizes.swipeActionThreshold.toPx() }
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .matchParentSize()
+                .background(colors.danger),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Delete",
+                style = typography.panelTitle,
+                color = colors.onHue(colors.danger),
+                modifier = Modifier.padding(end = spacing.lg)
+            )
+        }
+        Box(
+            modifier = Modifier
+                .graphicsLayer { translationX = offsetX.value }
+                .draggable(
+                    state = rememberDraggableState { delta ->
+                        scope.launch {
+                            offsetX.snapTo((offsetX.value + delta).coerceAtMost(0f))
+                        }
+                    },
+                    orientation = Orientation.Horizontal,
+                    onDragStopped = {
+                        scope.launch {
+                            if (offsetX.value < -deleteThresholdPx) {
+                                onDelete()
+                            }
+                            offsetX.animateTo(0f)
+                        }
+                    }
+                )
+        ) {
+            content()
+        }
     }
 }

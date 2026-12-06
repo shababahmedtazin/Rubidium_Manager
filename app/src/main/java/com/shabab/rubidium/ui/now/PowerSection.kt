@@ -1,8 +1,6 @@
 package com.shabab.rubidium.ui.now
 
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -48,6 +46,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.shabab.rubidium.data.power.ShizukuDetector
+import com.shabab.rubidium.data.power.ShizukuStatus
+import com.shabab.rubidium.data.real.system.RootHeuristic
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
@@ -67,8 +68,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import java.io.IOException
-
-private const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
 
 private val Context.powerModeDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "rubidium_power_mode_prefs"
@@ -108,14 +107,8 @@ class PowerModePrefs private constructor(context: Context) {
     }
 }
 
-enum class ShizukuStatus(val label: String) {
-    NOT_INSTALLED("Not installed"),
-    NOT_RUNNING("Not running"),
-    RUNNING("Running")
-}
-
 data class PowerEnvironmentStatus(
-    val shizuku: ShizukuStatus = ShizukuStatus.NOT_INSTALLED,
+    val shizuku: ShizukuStatus = ShizukuStatus.NotInstalled,
     val wirelessDebuggingOn: Boolean = false,
     val developerOptionsOn: Boolean = false,
     val rootGranted: Boolean = false,
@@ -184,6 +177,7 @@ fun rememberPowerSectionActive(): Boolean {
 @Composable
 fun PowerSection(
     onShowSnackbar: (String) -> Unit = {},
+    onOpenPowerTool: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -196,11 +190,22 @@ fun PowerSection(
         minActiveState = Lifecycle.State.STARTED
     )
 
-    var status by remember { mutableStateOf(probePowerEnvironment(appContext)) }
-    LaunchedEffect(lifecycleOwner, appContext) {
+    // W11.1 — live Shizuku status from the detector (listeners run
+    // only while this section is composed). The other LEDs still poll
+    // every second: wireless debugging / root / dev options have no
+    // listener API.
+    val detector = remember(appContext) { ShizukuDetector.get(appContext) }
+    val shizukuStatus by detector.status.collectAsStateWithLifecycle()
+    androidx.compose.runtime.DisposableEffect(detector) {
+        detector.start()
+        onDispose { detector.stop() }
+    }
+
+    var status by remember { mutableStateOf(probePowerEnvironment(appContext, shizukuStatus)) }
+    LaunchedEffect(lifecycleOwner, appContext, shizukuStatus) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
-                status = probePowerEnvironment(appContext)
+                status = probePowerEnvironment(appContext, shizukuStatus)
                 delay(1_000L)
             }
         }
@@ -224,7 +229,7 @@ fun PowerSection(
     ) {
         SectionHeader(
             title = "Power",
-            actionLabel = if (status.shizuku == ShizukuStatus.RUNNING) "Ready" else "Setup needed",
+            actionLabel = if (status.shizuku.isReady) "Ready" else "Setup needed",
             onActionClick = { showSetupSheet = true },
             actionColor = colors.appsHue
         )
@@ -245,9 +250,11 @@ fun PowerSection(
                         label = "Shizuku",
                         value = status.shizuku.label,
                         dotColor = when (status.shizuku) {
-                            ShizukuStatus.RUNNING -> colors.cleanHue
-                            ShizukuStatus.NOT_RUNNING -> colors.warn
-                            ShizukuStatus.NOT_INSTALLED -> colors.muted
+                            is ShizukuStatus.Ready -> colors.cleanHue
+                            ShizukuStatus.RunningNoPermission -> colors.warn
+                            ShizukuStatus.InstalledNotRunning -> colors.warn
+                            ShizukuStatus.NotInstalled -> colors.muted
+                            ShizukuStatus.Unsupported -> colors.warn
                         },
                         modifier = Modifier.weight(1f)
                     )
@@ -285,7 +292,11 @@ fun PowerSection(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "ADB & root checks simulated until helper active",
+                        // W9.5 — root is now a real heuristic probe
+                        // (su binary, manager apps, test-keys); W11.1 —
+                        // the Shizuku row is live (detector), not
+                        // install-only any more.
+                        text = "Root is a heuristic, not proof · Shizuku status is live",
                         style = typography.label,
                         color = colors.muted,
                         maxLines = 1,
@@ -322,10 +333,22 @@ fun PowerSection(
                             "permission_manager" -> colors.cleanHue
                             else -> colors.filesHue
                         }
+                        // W11.1 — a tile is unlocked only when Shizuku
+                        // is Ready. A Ready tap opens the tool screen
+                        // (Power UI slice); a locked tap opens the
+                        // setup sheet.
+                        val unlocked = status.shizuku.isReady
                         LockedPowerToolTile(
                             spec = tool,
                             hue = hue,
-                            onClick = { showSetupSheet = true },
+                            unlocked = unlocked,
+                            onClick = {
+                                if (unlocked) {
+                                    onOpenPowerTool(tool.id)
+                                } else {
+                                    showSetupSheet = true
+                                }
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
@@ -339,6 +362,7 @@ fun PowerSection(
     if (showSetupSheet) {
         PowerModeSheet(
             status = status,
+            detector = detector,
             onDismiss = { showSetupSheet = false },
             onFeedback = onShowSnackbar
         )
@@ -385,6 +409,7 @@ private fun PowerLedItem(
 private fun LockedPowerToolTile(
     spec: LockedPowerToolSpec,
     hue: Color,
+    unlocked: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -411,12 +436,14 @@ private fun LockedPowerToolTile(
                 contentDescription = spec.title,
                 size = sizes.shapeTileSmall
             )
-            Icon(
-                imageVector = Icons.Rounded.Lock,
-                contentDescription = "Locked · Needs Shizuku",
-                tint = colors.muted,
-                modifier = Modifier.size(16.dp)
-            )
+            if (!unlocked) {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = "Locked · Needs Shizuku",
+                    tint = colors.muted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
         }
 
         Spacer(Modifier.height(spacing.sm))
@@ -436,14 +463,16 @@ private fun LockedPowerToolTile(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(spacing.xs)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Lock,
-                contentDescription = null,
-                tint = colors.muted,
-                modifier = Modifier.size(12.dp)
-            )
+            if (!unlocked) {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = colors.muted,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
             Text(
-                text = "Needs Shizuku",
+                text = if (unlocked) "Ready" else "Needs Shizuku",
                 style = typography.label,
                 color = colors.muted,
                 maxLines = 1,
@@ -463,40 +492,23 @@ fun isDeveloperOptionsEnabled(context: Context): Boolean {
     }.getOrDefault(false)
 }
 
-fun probePowerEnvironment(context: Context): PowerEnvironmentStatus {
+fun probePowerEnvironment(context: Context, shizuku: ShizukuStatus): PowerEnvironmentStatus {
     val cr = context.contentResolver
     val devOn = isDeveloperOptionsEnabled(context)
     val wirelessDebugOn = runCatching {
         Settings.Global.getInt(cr, "adb_wifi_enabled", 0) != 0
     }.getOrDefault(false)
 
-    val shizukuInstalled = isPackageInstalled(context, SHIZUKU_PACKAGE)
-    val shizukuStatus = if (shizukuInstalled) {
-        ShizukuStatus.NOT_RUNNING
-    } else {
-        ShizukuStatus.NOT_INSTALLED
-    }
+    // W9.5 — real root heuristic, shared with the System module
+    // (RootHeuristic): su binary, root-manager apps, test-keys build.
+    // Strongest claim is "Possible", never "Rooted".
+    val root = RootHeuristic.probe(context)
 
     return PowerEnvironmentStatus(
-        shizuku = shizukuStatus,
+        shizuku = shizuku,
         wirelessDebuggingOn = wirelessDebugOn,
         developerOptionsOn = devOn,
-        rootGranted = false,
-        rootLabel = "Not detected"
+        rootGranted = root.possible,
+        rootLabel = root.statusLabel
     )
-}
-
-private fun isPackageInstalled(context: Context, packageName: String): Boolean {
-    return runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.packageManager.getPackageInfo(
-                packageName,
-                PackageManager.PackageInfoFlags.of(0L)
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            context.packageManager.getPackageInfo(packageName, 0)
-        }
-        true
-    }.getOrDefault(false)
 }

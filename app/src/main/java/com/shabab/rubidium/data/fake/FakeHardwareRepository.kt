@@ -19,6 +19,8 @@ import com.shabab.rubidium.data.model.SensorRate
 import com.shabab.rubidium.data.model.SensorReading
 import com.shabab.rubidium.data.model.SensorTestStatus
 import com.shabab.rubidium.data.model.SensorType
+import com.shabab.rubidium.data.model.SystemBrightnessState
+import com.shabab.rubidium.data.real.display.SystemBrightnessSource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -26,6 +28,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.cos
@@ -34,7 +37,9 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
 
-class FakeHardwareRepository : HardwareRepository {
+class FakeHardwareRepository(
+    private val appContext: android.content.Context? = null
+) : HardwareRepository {
 
     private val random = Random(370)
     private val errorFlag = MutableStateFlow(false)
@@ -241,6 +246,17 @@ class FakeHardwareRepository : HardwareRepository {
 
     override fun observeDisplayCalibration(): Flow<DisplayCalibration> = calibrationState.asStateFlow()
 
+    override fun observeSystemBrightness(): Flow<SystemBrightnessState> =
+        appContext?.let { SystemBrightnessSource.observe(it) } ?: flowOf(SystemBrightnessState())
+
+    override suspend fun setSystemBrightness(value255: Int): Result<Unit> =
+        appContext?.let { SystemBrightnessSource.set(it, value255) }
+            ?: Result.failure(IllegalStateException("No context in fake repository"))
+
+    override suspend fun setSystemBrightnessAuto(auto: Boolean): Result<Unit> =
+        appContext?.let { SystemBrightnessSource.setAutoMode(it, auto) }
+            ?: Result.failure(IllegalStateException("No context in fake repository"))
+
     override suspend fun setChargingSimulation(charging: Boolean) {
         chargingEnabled = charging
         activeChargerType = if (charging) {
@@ -257,7 +273,7 @@ class FakeHardwareRepository : HardwareRepository {
         batteryPulse.tryEmit(Unit)
     }
 
-    override suspend fun resetBatterySessionStats() {
+    override suspend fun resetBatterySessionStats(clearHealthHistory: Boolean) {
         screenOnTimeLabel = "0h 00m"
         drainPerHourPct = 0.0f
         deepSleepRatioLabel = "0%"

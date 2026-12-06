@@ -2,6 +2,9 @@ package com.shabab.rubidium.ui.utility.sensors
 
 import android.hardware.Sensor
 import android.hardware.SensorManager
+import android.hardware.GeomagneticField
+import android.location.LocationManager
+import android.view.Surface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -25,6 +28,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -36,6 +41,8 @@ import com.shabab.rubidium.data.PreferencesRepository
 import com.shabab.rubidium.data.model.InstrumentPreferences
 import com.shabab.rubidium.data.model.LabAvailability
 import com.shabab.rubidium.data.model.SimulatedAvailability
+import com.shabab.rubidium.data.real.utility.cardinal16
+import com.shabab.rubidium.data.real.utility.circularLowPass
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
@@ -55,17 +62,37 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private fun cardinalDirection(deg: Float): String {
-    val cardinals = listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
-    val normalized = ((deg % 360f) + 360f) % 360f
-    return cardinals[((normalized + 22.5f) / 45f).toInt() % 8]
-}
+private fun cardinalDirection(deg: Float): String = cardinal16(deg)
 
 private fun compassAccuracyState(accuracy: Int): Pair<String, Boolean> = when (accuracy) {
     SensorManager.SENSOR_STATUS_ACCURACY_HIGH -> "High" to false
     SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM -> "Medium" to true
     SensorManager.SENSOR_STATUS_ACCURACY_LOW -> "Low" to true
-    else -> "Calibrating" to true
+    else -> "Unreliable" to true
+}
+
+/**
+ * W4.6 — remap a rotation matrix for the current display rotation so
+ * the azimuth stays correct when the phone is held in landscape.
+ * Standard mapping: 0° none, 90° X→Y/Y→−X, 180° X→−X/Y→−Y,
+ * 270° X→−Y/Y→X.
+ */
+private fun remapForDisplayRotation(inR: FloatArray, rotation: Int): FloatArray {
+    if (rotation == Surface.ROTATION_0) return inR
+    val outR = FloatArray(9)
+    when (rotation) {
+        Surface.ROTATION_90 -> SensorManager.remapCoordinateSystem(
+            inR, SensorManager.AXIS_Y, SensorManager.AXIS_MINUS_X, outR
+        )
+        Surface.ROTATION_180 -> SensorManager.remapCoordinateSystem(
+            inR, SensorManager.AXIS_MINUS_X, SensorManager.AXIS_MINUS_Y, outR
+        )
+        Surface.ROTATION_270 -> SensorManager.remapCoordinateSystem(
+            inR, SensorManager.AXIS_MINUS_Y, SensorManager.AXIS_X, outR
+        )
+        else -> return inR
+    }
+    return outR
 }
 
 @Composable
@@ -82,6 +109,7 @@ fun CompassScreen(
     val sizes = RubidiumTheme.sizes
     val typography = RubidiumTheme.typography
     val triggerHaptic = rememberInstrumentHaptic()
+    val appContext = LocalContext.current.applicationContext
 
     var prefs by remember { mutableStateOf(InstrumentPreferences()) }
     LaunchedEffect(preferencesRepository) {
@@ -102,6 +130,39 @@ fun CompassScreen(
     var hasRotationVector by remember { mutableStateOf(false) }
     val rotMat = remember { FloatArray(9) }
     val orientVals = remember { FloatArray(3) }
+    // W4.6 — circular low-pass state (sin/cos); seeded on first sample.
+    var filteredSin by remember { mutableFloatStateOf(0f) }
+    var filteredCos by remember { mutableFloatStateOf(0f) }
+
+    // W4.6 — true north (optional): shown only when location permission
+    // is already granted AND a last known location exists. No permission
+    // is requested here; magnetic north is the default.
+    var declinationDeg by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(Unit) {
+        declinationDeg = runCatching {
+            val fine = ContextCompat.checkSelfPermission(
+                appContext, android.Manifest.permission.ACCESS_FINE_LOCATION
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            val coarse = ContextCompat.checkSelfPermission(
+                appContext, android.Manifest.permission.ACCESS_COARSE_LOCATION
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (!fine && !coarse) return@runCatching null
+            val lm = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+                ?: return@runCatching null
+            val loc = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+                ?: return@runCatching null
+            GeomagneticField(
+                loc.latitude.toFloat(), loc.longitude.toFloat(),
+                loc.altitude.toFloat(), System.currentTimeMillis()
+            ).declination
+        }.getOrNull()
+    }
+
+    val displayRotation: () -> Int = {
+        runCatching { appContext.display?.rotation ?: Surface.ROTATION_0 }
+            .getOrDefault(Surface.ROTATION_0)
+    }
 
     val registeredPrimary = rememberThrottledSensor(
         sensorTypes = listOf(
@@ -116,7 +177,8 @@ fun CompassScreen(
             when (event.sensor.type) {
                 Sensor.TYPE_ROTATION_VECTOR -> {
                     SensorManager.getRotationMatrixFromVector(rotMat, event.values)
-                    SensorManager.getOrientation(rotMat, orientVals)
+                    val remapped = remapForDisplayRotation(rotMat, displayRotation())
+                    SensorManager.getOrientation(remapped, orientVals)
                     latestRotationHeading = ((Math.toDegrees(orientVals[0].toDouble()).toFloat()) + 360f) % 360f
                     hasRotationVector = true
                 }
@@ -132,12 +194,22 @@ fun CompassScreen(
         },
         onThrottledUiTick = {
             showLoading = false
-            if (hasRotationVector) {
-                headingDeg = latestRotationHeading
-                hasSample = true
+            val rawHeading: Float? = if (hasRotationVector) {
+                latestRotationHeading
             } else if (hasAccel && hasMag && SensorManager.getRotationMatrix(rotMat, null, accelVals, magVals)) {
-                SensorManager.getOrientation(rotMat, orientVals)
-                headingDeg = ((Math.toDegrees(orientVals[0].toDouble()).toFloat()) + 360f) % 360f
+                val remapped = remapForDisplayRotation(rotMat, displayRotation())
+                SensorManager.getOrientation(remapped, orientVals)
+                ((Math.toDegrees(orientVals[0].toDouble()).toFloat()) + 360f) % 360f
+            } else {
+                null
+            }
+            if (rawHeading != null) {
+                // W4.6 — circular low-pass (alpha 0.15) over sin/cos so
+                // the needle never swings through 180° at the wrap.
+                val (s, c, deg) = circularLowPass(filteredSin, filteredCos, rawHeading)
+                filteredSin = s
+                filteredCos = c
+                headingDeg = deg
                 hasSample = true
             }
         }
@@ -157,11 +229,22 @@ fun CompassScreen(
     val accent = colors.appsHue
     val cardinal = cardinalDirection(headingDeg)
     val lockDelta = lockedHeading?.let { lock -> ((headingDeg - lock + 540f) % 360f) - 180f }
+    // W4.6 — true north, only when a declination is known (location
+    // permission + last known location). Magnetic north otherwise.
+    val trueHeadingDeg = declinationDeg?.let { ((headingDeg + it + 360f) % 360f) }
 
-    val reportText = remember(headingDeg, cardinal, accLabel, lockedHeading) {
+    val reportText = remember(headingDeg, cardinal, accLabel, lockedHeading, trueHeadingDeg, declinationDeg) {
         buildString {
             appendLine("Rubidium · Compass")
-            appendLine(String.format(Locale.US, "Heading: %.0f° %s", headingDeg, cardinal))
+            appendLine(String.format(Locale.US, "Heading: %.0f° %s (magnetic)", headingDeg, cardinal))
+            trueHeadingDeg?.let {
+                appendLine(
+                    String.format(
+                        Locale.US, "True north: %.0f° %s (declination %+.1f°)",
+                        it, cardinalDirection(it), declinationDeg
+                    )
+                )
+            }
             appendLine("Accuracy: $accLabel")
             lockedHeading?.let {
                 appendLine(String.format(Locale.US, "Locked bearing: %.0f° %s", it, cardinalDirection(it)))
@@ -302,6 +385,25 @@ fun CompassScreen(
                     style = typography.body,
                     color = colors.muted
                 )
+                // W4.6 — true north row, only when location permission is
+                // granted and a last known location exists.
+                if (trueHeadingDeg != null && declinationDeg != null) {
+                    Spacer(Modifier.height(spacing.sm))
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "True north %.0f° %s · Magnetic %.0f° %s · Declination %+.1f°",
+                            trueHeadingDeg,
+                            cardinalDirection(trueHeadingDeg),
+                            headingDeg,
+                            cardinal,
+                            declinationDeg
+                        ),
+                        style = typography.label,
+                        color = colors.ink,
+                        modifier = Modifier.testTag("compass_true_north_row")
+                    )
+                }
             }
         }
 

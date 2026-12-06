@@ -1,7 +1,14 @@
 package com.shabab.rubidium.ui.lab
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
+import android.webkit.WebView
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,17 +37,31 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shabab.rubidium.data.model.LabReportFormat
 import com.shabab.rubidium.data.model.ResourceState
+import com.shabab.rubidium.domain.Formatters
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.EmptyState
 import com.shabab.rubidium.ui.design.components.InkButton
@@ -86,46 +107,65 @@ fun ReportBuilderScreen(
         viewModel.setShowPreview(false)
     }
 
+    // W10.1 — the CreateDocument contract carries the selected
+    // format's MIME type, so the launcher is re-created when the
+    // format changes.
+    val saveLauncherHolder = remember {
+        mutableStateOf<androidx.activity.result.ActivityResultLauncher<String>?>(null)
+    }
+    key(uiState.format) {
+        val launcher = rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument(uiState.format.mimeType)
+        ) { uri ->
+            if (uri != null) viewModel.completeSave(uri, onShowSnackbar)
+        }
+        androidx.compose.runtime.SideEffect { saveLauncherHolder.value = launcher }
+    }
+
+    // A failed generation surfaces once, as a snackbar.
+    val generationFailure = (uiState.generation as? ReportGeneration.Failed)?.message
+    LaunchedEffect(generationFailure) {
+        if (generationFailure != null) onShowSnackbar("Report failed: $generationFailure")
+    }
+
     val copyReportAction: () -> Unit = {
-        val text = viewModel.buildReport(loadedModules)
-        if (text.isBlank()) {
+        if (!hasSelection) {
             onShowSnackbar("Select at least one module first")
         } else {
             triggerHaptic(false)
-            copyLabTextToClipboard(
-                context = context,
-                label = "Rubidium ${uiState.format.label} Report",
-                value = text,
-                isSensitive = uiState.includeSensitive
-            )
-            onShowSnackbar("${uiState.format.label} report copied (${uiState.selectedIds.size} modules)")
+            viewModel.copyReport { text, isSensitive ->
+                copyLabTextToClipboard(
+                    context = context,
+                    label = "Rubidium ${uiState.format.label} Report",
+                    value = text,
+                    isSensitive = isSensitive
+                )
+                onShowSnackbar("${uiState.format.label} report copied (${uiState.selectedIds.size} modules)")
+            }
         }
     }
 
     val shareReportAction: () -> Unit = {
-        val text = viewModel.buildReport(loadedModules)
-        if (text.isBlank()) {
+        if (!hasSelection) {
             onShowSnackbar("Select at least one module first")
         } else {
             triggerHaptic(false)
-            copyLabTextToClipboard(
-                context = context,
-                label = "Rubidium ${uiState.format.label} Report",
-                value = text,
-                isSensitive = uiState.includeSensitive
-            )
-            val launched = runCatching {
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, "Rubidium Hardware Report (${uiState.format.label})")
-                    putExtra(Intent.EXTRA_TEXT, text)
-                }
-                context.startActivity(Intent.createChooser(intent, "Share hardware report"))
-                true
-            }.getOrDefault(false)
-            onShowSnackbar(
-                if (launched) "Sharing ${uiState.format.label} report" else "${uiState.format.label} report copied"
-            )
+            viewModel.shareReport { uri, mime ->
+                val launched = runCatching {
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = mime
+                        putExtra(Intent.EXTRA_SUBJECT, "Rubidium Hardware Report (${uiState.format.label})")
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(intent, "Share hardware report"))
+                    true
+                }.getOrDefault(false)
+                onShowSnackbar(
+                    if (launched) "Sharing ${uiState.format.label} report"
+                    else "Could not open the share sheet"
+                )
+            }
         }
     }
 
@@ -134,7 +174,10 @@ fun ReportBuilderScreen(
             onShowSnackbar("Select at least one module first")
         } else {
             triggerHaptic(false)
-            onShowSnackbar("Saved rubidium_report.${uiState.format.extension} (${uiState.selectedIds.size} modules)")
+            viewModel.requestSave {
+                saveLauncherHolder.value?.launch("rubidium-report.${uiState.format.extension}")
+                    ?: onShowSnackbar("Save is not ready yet — try again")
+            }
         }
     }
 
@@ -220,7 +263,7 @@ fun ReportBuilderScreen(
                                         text = if (uiState.includeSensitive) {
                                             "Warning: report will contain unmasked identifiers."
                                         } else {
-                                            "Default off — identifiers are excluded and redacted."
+                                            "Default off — identifiers are excluded from the report."
                                         },
                                         style = typography.label,
                                         color = if (uiState.includeSensitive) colors.warn else colors.muted
@@ -251,7 +294,7 @@ fun ReportBuilderScreen(
                                     variant = InkButtonVariant.QUIET,
                                     icon = Icons.Rounded.Preview,
                                     enabled = hasSelection,
-                                    onClick = { viewModel.setShowPreview(true) }
+                                    onClick = { viewModel.generatePreview() }
                                 )
                                 InkButton(
                                     text = "Copy",
@@ -299,6 +342,32 @@ fun ReportBuilderScreen(
                             onActionClick = { viewModel.toggleSelectAll(modules.map { it.id }) },
                             actionColor = colors.hardwareHue
                         )
+                    }
+
+                    // W10.1 — generation progress for large reports, with Cancel.
+                    if (uiState.generation is ReportGeneration.Working) {
+                        item(key = "report_generating") {
+                            Panel(testTag = "report_generating_panel") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Generating… " +
+                                            "${((uiState.generation as ReportGeneration.Working).progress * 100).toInt()}%",
+                                        style = typography.panelTitle,
+                                        color = colors.ink
+                                    )
+                                    InkButton(
+                                        text = "Cancel",
+                                        testTag = "report_cancel_btn",
+                                        variant = InkButtonVariant.QUIET,
+                                        onClick = { viewModel.cancelGeneration() }
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     items(
@@ -350,40 +419,108 @@ fun ReportBuilderScreen(
                             }
                         )
                     }
+
+                    // W10.1 — report history (Room report_history). Delete
+                    // removes the row and its cached file.
+                    if (uiState.history.isNotEmpty()) {
+                        item(key = "report_history_header") {
+                            SectionHeader(title = "History")
+                        }
+                        items(
+                            items = uiState.history,
+                            key = { entry -> "report_hist_${entry.id}" }
+                        ) { entry ->
+                            val dateLabel = remember(entry.ts) {
+                                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+                                    .format(Date(entry.ts))
+                            }
+                            ListRow(
+                                title = "${entry.format.label} · ${entry.moduleIds.size} modules",
+                                subtitle = "$dateLabel · ${Formatters.formatBytes(entry.sizeBytes)}" +
+                                    if (entry.includedSensitive) " · Sensitive included" else "",
+                                selected = false,
+                                testTag = "report_history_${entry.id}",
+                                onClick = {},
+                                trailingContent = {
+                                    InkButton(
+                                        text = "Delete",
+                                        testTag = "report_history_delete_${entry.id}",
+                                        variant = InkButtonVariant.QUIET,
+                                        onClick = { viewModel.deleteHistory(entry) }
+                                    )
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 
     if (uiState.showPreviewSheet) {
-        val previewLines = viewModel.buildReport(loadedModules).lines()
+        val preview = uiState.preview
         Sheet(
             onDismiss = { viewModel.setShowPreview(false) },
             title = "${uiState.format.label} Preview",
             subtitle = "${uiState.selectedIds.size} modules · ${
-                if (uiState.includeSensitive) "Sensitive IDs included" else "Sensitive IDs redacted"
+                if (uiState.includeSensitive) "Sensitive IDs included" else "Sensitive IDs excluded"
             }",
             accentColor = colors.hardwareHue
         ) {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 360.dp)
-                    .clip(RoundedCornerShape(radii.inner))
-                    .background(colors.well)
-                    .padding(spacing.gap)
-                    .testTag("report_preview_list"),
-                verticalArrangement = Arrangement.spacedBy(spacing.xs)
-            ) {
-                items(
-                    count = previewLines.size,
-                    key = { idx -> "prev_line_$idx" }
-                ) { idx ->
+            when (preview) {
+                is ReportPreview.Text -> {
+                    val previewLines = preview.content.lines()
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .clip(RoundedCornerShape(radii.inner))
+                            .background(colors.well)
+                            .padding(spacing.gap)
+                            .testTag("report_preview_list"),
+                        verticalArrangement = Arrangement.spacedBy(spacing.xs)
+                    ) {
+                        items(
+                            count = previewLines.size,
+                            key = { idx -> "prev_line_$idx" }
+                        ) { idx ->
+                            Text(
+                                text = previewLines[idx],
+                                style = typography.label,
+                                color = colors.ink,
+                                overflow = TextOverflow.Clip
+                            )
+                        }
+                    }
+                }
+                is ReportPreview.Html -> {
+                    HtmlPreview(
+                        html = preview.content,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .clip(RoundedCornerShape(radii.inner))
+                            .background(colors.well)
+                            .testTag("report_preview_webview")
+                    )
+                }
+                is ReportPreview.Pdf -> {
+                    PdfFirstPagePreview(
+                        file = preview.file,
+                        pageCount = preview.pageCount,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .clip(RoundedCornerShape(radii.inner))
+                            .background(colors.well)
+                            .testTag("report_preview_pdf")
+                    )
+                }
+                null -> {
                     Text(
-                        text = previewLines[idx],
+                        text = "Generating preview…",
                         style = typography.label,
-                        color = colors.ink,
-                        overflow = TextOverflow.Clip
+                        color = colors.muted
                     )
                 }
             }
@@ -411,6 +548,78 @@ fun ReportBuilderScreen(
                     modifier = Modifier.weight(1f)
                 )
             }
+        }
+    }
+}
+
+/**
+ * W10.1 — HTML preview: a WebView with JavaScript disabled, showing
+ * the self-contained report file. No external requests can load
+ * (the HTML has no external references by construction).
+ */
+@Composable
+private fun HtmlPreview(html: String, modifier: Modifier = Modifier) {
+    key(html) {
+        AndroidView(
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    settings.javaScriptEnabled = false
+                    loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+                }
+            },
+            onRelease = { it.destroy() },
+            modifier = modifier
+        )
+    }
+}
+
+/**
+ * W10.1 — PDF preview: the first page rendered as a bitmap
+ * (PdfRenderer, 2× scale). The bitmap is recycled when replaced or
+ * when the sheet leaves composition.
+ */
+@Composable
+private fun PdfFirstPagePreview(file: java.io.File, pageCount: Int, modifier: Modifier = Modifier) {
+    var bitmap by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(file) {
+        val rendered = withContext(Dispatchers.IO) {
+            runCatching {
+                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    PdfRenderer(pfd).use { renderer ->
+                        if (renderer.pageCount == 0) return@use null
+                        renderer.openPage(0).use { page ->
+                            val bmp = Bitmap.createBitmap(
+                                page.width * 2, page.height * 2, Bitmap.Config.ARGB_8888
+                            )
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            bmp
+                        }
+                    }
+                }
+            }.getOrNull()
+        }
+        val old = bitmap
+        bitmap = rendered
+        old?.recycle()
+    }
+    DisposableEffect(Unit) {
+        onDispose { bitmap?.recycle() }
+    }
+    Column(modifier = modifier) {
+        val shown = bitmap
+        if (shown != null) {
+            Image(
+                bitmap = shown.asImageBitmap(),
+                contentDescription = "First page of the PDF report ($pageCount pages)",
+                modifier = Modifier.fillMaxWidth()
+            )
+        } else {
+            Text(
+                text = "Rendering first page… ($pageCount pages)",
+                style = RubidiumTheme.typography.label,
+                color = RubidiumTheme.colors.muted,
+                modifier = Modifier.padding(RubidiumTheme.spacing.gap)
+            )
         }
     }
 }

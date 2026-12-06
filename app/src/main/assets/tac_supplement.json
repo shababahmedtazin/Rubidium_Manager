@@ -1,0 +1,770 @@
+{
+  "version": 1,
+  "source": "Grameenphone WiFi-calling supported-devices page (grameenphone.com/wifi-calling-supported-devices) — TACs as listed by the operator, read from search-result snippets 2026-12-06 (the page itself could not be fetched directly). TAC 35025530 is independently confirmed by mymobile.com.au.",
+  "note": "Verified TAC supplement for brands the bundled Osmocom TAC database does not cover (Nothing/CMF, Vivo, realme, Infinix, Tecno). Every TAC here is 8 digits, unique in this file, and absent from tac_db.csv (checked 2026-12-06). A TAC identifies the model a range was allocated to; it never proves a phone is genuine. Known gap: the Grameenphone page lists more Vivo rows than the snippets exposed (the Y-series gap between Y03 and Y21d) — add them only after verifying each TAC from the page.",
+  "entries": [
+    {
+      "tac": "35025530",
+      "brand": "Nothing",
+      "model": "Phone (4a)",
+      "marketing_name": "Nothing Phone (4a)",
+      "source": "grameenphone.com; mymobile.com.au"
+    },
+    {
+      "tac": "35055161",
+      "brand": "Nothing",
+      "model": "Phone (4a)",
+      "marketing_name": "Nothing Phone (4a)",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35765464",
+      "brand": "Nothing",
+      "model": "Phone (4a)",
+      "marketing_name": "Nothing Phone (4a)",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35985659",
+      "brand": "Nothing",
+      "model": "Phone (4a)",
+      "marketing_name": "Nothing Phone (4a)",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35548395",
+      "brand": "Nothing",
+      "model": "Phone (4a) Pro",
+      "marketing_name": "Nothing Phone (4a) Pro",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35639615",
+      "brand": "Nothing",
+      "model": "Phone (4a) Pro",
+      "marketing_name": "Nothing Phone (4a) Pro",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35799863",
+      "brand": "Nothing",
+      "model": "Phone (4a) Pro",
+      "marketing_name": "Nothing Phone (4a) Pro",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35077886",
+      "brand": "Nothing",
+      "model": "Phone (1)",
+      "marketing_name": "Nothing Phone (1)",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35331958",
+      "brand": "Nothing",
+      "model": "Phone (1)",
+      "marketing_name": "Nothing Phone (1)",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35213498",
+      "brand": "Nothing",
+      "model": "Phone (2)",
+      "marketing_name": "Nothing Phone (2)",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35268796",
+      "brand": "Nothing",
+      "model": "Phone (2)",
+      "marketing_name": "Nothing Phone (2)",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35323888",
+      "brand": "Nothing",
+      "model": "Phone (2)",
+      "marketing_name": "Nothing Phone (2)",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35070641",
+      "brand": "Nothing",
+      "model": "Phone (2a)",
+      "marketing_name": "Nothing Phone (2a)",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35448470",
+      "brand": "Nothing",
+      "model": "Phone (2a)",
+      "marketing_name": "Nothing Phone (2a)",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35665742",
+      "brand": "Nothing",
+      "model": "Phone (2a)",
+      "marketing_name": "Nothing Phone (2a)",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35581031",
+      "brand": "Nothing",
+      "model": "Phone (2a) Plus",
+      "marketing_name": "Nothing Phone (2a) Plus",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35713823",
+      "brand": "Nothing",
+      "model": "Phone (2a) Plus",
+      "marketing_name": "Nothing Phone (2a) Plus",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35036745",
+      "brand": "Nothing",
+      "model": "Phone (3)",
+      "marketing_name": "Nothing Phone (3)",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35750244",
+      "brand": "Nothing",
+      "model": "Phone (3)",
+      "marketing_name": "Nothing Phone (3)",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35170735",
+      "brand": "Nothing",
+      "model": "Phone (3a)",
+      "marketing_name": "Nothing Phone (3a)",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35373556",
+      "brand": "Nothing",
+      "model": "Phone (3a)",
+      "marketing_name": "Nothing Phone (3a)",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35734846",
+      "brand": "Nothing",
+      "model": "Phone (3a)",
+      "marketing_name": "Nothing Phone (3a)",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35986626",
+      "brand": "Nothing",
+      "model": "Phone (3a)",
+      "marketing_name": "Nothing Phone (3a)",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35075628",
+      "brand": "Nothing",
+      "model": "Phone (3a) Lite",
+      "marketing_name": "Nothing Phone (3a) Lite",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35426580",
+      "brand": "Nothing",
+      "model": "Phone (3a) Lite",
+      "marketing_name": "Nothing Phone (3a) Lite",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35345870",
+      "brand": "Nothing",
+      "model": "Phone (3a) Pro",
+      "marketing_name": "Nothing Phone (3a) Pro",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35995188",
+      "brand": "Nothing",
+      "model": "Phone (3a) Pro",
+      "marketing_name": "Nothing Phone (3a) Pro",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35174083",
+      "brand": "Nothing",
+      "model": "CMF Phone 1",
+      "marketing_name": "CMF Phone 1",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35685525",
+      "brand": "Nothing",
+      "model": "CMF Phone 1",
+      "marketing_name": "CMF Phone 1",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35726962",
+      "brand": "Nothing",
+      "model": "CMF Phone 1",
+      "marketing_name": "CMF Phone 1",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35146353",
+      "brand": "Nothing",
+      "model": "CMF Phone 2 Pro",
+      "marketing_name": "CMF Phone 2 Pro",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35356016",
+      "brand": "Nothing",
+      "model": "CMF Phone 2 Pro",
+      "marketing_name": "CMF Phone 2 Pro",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35364020",
+      "brand": "Nothing",
+      "model": "CMF Phone 2 Pro",
+      "marketing_name": "CMF Phone 2 Pro",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35438237",
+      "brand": "Nothing",
+      "model": "CMF Phone 2 Pro",
+      "marketing_name": "CMF Phone 2 Pro",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86271507",
+      "brand": "realme",
+      "model": "12",
+      "marketing_name": "realme 12",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86301407",
+      "brand": "realme",
+      "model": "14 5G",
+      "marketing_name": "realme 14 5G",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86317507",
+      "brand": "realme",
+      "model": "14T 5G",
+      "marketing_name": "realme 14T 5G",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86580407",
+      "brand": "realme",
+      "model": "15 5G",
+      "marketing_name": "realme 15 5G",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86910407",
+      "brand": "realme",
+      "model": "15 Pro 5G",
+      "marketing_name": "realme 15 Pro 5G",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86447708",
+      "brand": "realme",
+      "model": "15T 5G",
+      "marketing_name": "realme 15T 5G",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86046706",
+      "brand": "realme",
+      "model": "C53",
+      "marketing_name": "realme C53",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86285507",
+      "brand": "realme",
+      "model": "C61",
+      "marketing_name": "realme C61",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86296807",
+      "brand": "realme",
+      "model": "C61",
+      "marketing_name": "realme C61",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86228607",
+      "brand": "realme",
+      "model": "C63",
+      "marketing_name": "realme C63",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86255307",
+      "brand": "realme",
+      "model": "C63",
+      "marketing_name": "realme C63",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86016807",
+      "brand": "realme",
+      "model": "C65",
+      "marketing_name": "realme C65",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86033207",
+      "brand": "realme",
+      "model": "C65",
+      "marketing_name": "realme C65",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86147107",
+      "brand": "realme",
+      "model": "C65",
+      "marketing_name": "realme C65",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86602106",
+      "brand": "realme",
+      "model": "C67",
+      "marketing_name": "realme C67",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86604506",
+      "brand": "realme",
+      "model": "C67",
+      "marketing_name": "realme C67",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86840107",
+      "brand": "realme",
+      "model": "C71",
+      "marketing_name": "realme C71",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86066407",
+      "brand": "realme",
+      "model": "C75x",
+      "marketing_name": "realme C75x",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86924308",
+      "brand": "realme",
+      "model": "C85",
+      "marketing_name": "realme C85",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86746808",
+      "brand": "realme",
+      "model": "C85 Pro",
+      "marketing_name": "realme C85 Pro",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86034208",
+      "brand": "realme",
+      "model": "C100",
+      "marketing_name": "realme C100",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86134808",
+      "brand": "realme",
+      "model": "C100i",
+      "marketing_name": "realme C100i",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86043108",
+      "brand": "realme",
+      "model": "C100x",
+      "marketing_name": "realme C100x",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86184007",
+      "brand": "realme",
+      "model": "Note 50",
+      "marketing_name": "realme Note 50",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86575707",
+      "brand": "realme",
+      "model": "Note 60",
+      "marketing_name": "realme Note 60",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86618407",
+      "brand": "realme",
+      "model": "Note 60",
+      "marketing_name": "realme Note 60",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86741807",
+      "brand": "realme",
+      "model": "Note 60x",
+      "marketing_name": "realme Note 60x",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86664708",
+      "brand": "realme",
+      "model": "Note 70",
+      "marketing_name": "realme Note 70",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86061208",
+      "brand": "realme",
+      "model": "Note 80",
+      "marketing_name": "realme Note 80",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35383430",
+      "brand": "Infinix",
+      "model": "GT 30 5G",
+      "marketing_name": "Infinix GT 30 5G",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35672022",
+      "brand": "Infinix",
+      "model": "GT 30 Pro",
+      "marketing_name": "Infinix GT 30 Pro",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35693450",
+      "brand": "Infinix",
+      "model": "GT 50 Pro",
+      "marketing_name": "Infinix GT 50 Pro",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35675525",
+      "brand": "Infinix",
+      "model": "Hot 60 Pro",
+      "marketing_name": "Infinix Hot 60 Pro",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35980237",
+      "brand": "Infinix",
+      "model": "Hot 60 Pro+",
+      "marketing_name": "Infinix Hot 60 Pro+",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35452157",
+      "brand": "Infinix",
+      "model": "Hot 70",
+      "marketing_name": "Infinix Hot 70",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35776463",
+      "brand": "Infinix",
+      "model": "Note 40",
+      "marketing_name": "Infinix Note 40",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35390263",
+      "brand": "Infinix",
+      "model": "Note 40 Pro",
+      "marketing_name": "Infinix Note 40 Pro",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35602279",
+      "brand": "Infinix",
+      "model": "Note 40 Pro",
+      "marketing_name": "Infinix Note 40 Pro",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35877652",
+      "brand": "Infinix",
+      "model": "Note 40S",
+      "marketing_name": "Infinix Note 40S",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35152581",
+      "brand": "Infinix",
+      "model": "Note 50 Pro+",
+      "marketing_name": "Infinix Note 50 Pro+",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35283374",
+      "brand": "Infinix",
+      "model": "Note 60 5G",
+      "marketing_name": "Infinix Note 60 5G",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35334278",
+      "brand": "Infinix",
+      "model": "Note 60 Ultra 5G",
+      "marketing_name": "Infinix Note 60 Ultra 5G",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35720199",
+      "brand": "Infinix",
+      "model": "Note Edge 5G",
+      "marketing_name": "Infinix Note Edge 5G",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35734850",
+      "brand": "Tecno",
+      "model": "Camon 30",
+      "marketing_name": "Tecno Camon 30",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35631631",
+      "brand": "Tecno",
+      "model": "Camon 50",
+      "marketing_name": "Tecno Camon 50",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35575136",
+      "brand": "Tecno",
+      "model": "Camon 50 Pro",
+      "marketing_name": "Tecno Camon 50 Pro",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35270588",
+      "brand": "Tecno",
+      "model": "Camon Air",
+      "marketing_name": "Tecno Camon Air",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35975833",
+      "brand": "Tecno",
+      "model": "Camon Slim 5G",
+      "marketing_name": "Tecno Camon Slim 5G",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35089674",
+      "brand": "Tecno",
+      "model": "Pova 7 4G",
+      "marketing_name": "Tecno Pova 7 4G",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35569254",
+      "brand": "Tecno",
+      "model": "Pova 7 5G",
+      "marketing_name": "Tecno Pova 7 5G",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35671297",
+      "brand": "Tecno",
+      "model": "Pova 7 Pro 5G",
+      "marketing_name": "Tecno Pova 7 Pro 5G",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35021507",
+      "brand": "Tecno",
+      "model": "Pova 8 5G",
+      "marketing_name": "Tecno Pova 8 5G",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35445878",
+      "brand": "Tecno",
+      "model": "Pova Curve 2 5G",
+      "marketing_name": "Tecno Pova Curve 2 5G",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35711532",
+      "brand": "Tecno",
+      "model": "Pova Curve 5G",
+      "marketing_name": "Tecno Pova Curve 5G",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35290191",
+      "brand": "Tecno",
+      "model": "Pova Slim 5G",
+      "marketing_name": "Tecno Pova Slim 5G",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35643041",
+      "brand": "Tecno",
+      "model": "Spark 50 Pro 5G",
+      "marketing_name": "Tecno Spark 50 Pro 5G",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "35711043",
+      "brand": "Tecno",
+      "model": "Spark Go 2",
+      "marketing_name": "Tecno Spark Go 2",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86305706",
+      "brand": "Vivo",
+      "model": "V29e",
+      "marketing_name": "Vivo V29e",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86988507",
+      "brand": "Vivo",
+      "model": "V30",
+      "marketing_name": "Vivo V30",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86418307",
+      "brand": "Vivo",
+      "model": "V30 Lite",
+      "marketing_name": "Vivo V30 Lite",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86689707",
+      "brand": "Vivo",
+      "model": "V40",
+      "marketing_name": "Vivo V40",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86707607",
+      "brand": "Vivo",
+      "model": "V50 Lite",
+      "marketing_name": "Vivo V50 Lite",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86931308",
+      "brand": "Vivo",
+      "model": "V60",
+      "marketing_name": "Vivo V60",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86663508",
+      "brand": "Vivo",
+      "model": "V60 Lite 5G",
+      "marketing_name": "Vivo V60 Lite 5G",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86933808",
+      "brand": "Vivo",
+      "model": "V70",
+      "marketing_name": "Vivo V70",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86058208",
+      "brand": "Vivo",
+      "model": "V70 FE",
+      "marketing_name": "Vivo V70 FE",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86054307",
+      "brand": "Vivo",
+      "model": "X200",
+      "marketing_name": "Vivo X200",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86070708",
+      "brand": "Vivo",
+      "model": "X300 Pro",
+      "marketing_name": "Vivo X300 Pro",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86643707",
+      "brand": "Vivo",
+      "model": "Y03",
+      "marketing_name": "Vivo Y03",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86754508",
+      "brand": "Vivo",
+      "model": "Y21d",
+      "marketing_name": "Vivo Y21d",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86414607",
+      "brand": "Vivo",
+      "model": "Y28",
+      "marketing_name": "Vivo Y28",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86819507",
+      "brand": "Vivo",
+      "model": "Y29",
+      "marketing_name": "Vivo Y29",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86920608",
+      "brand": "Vivo",
+      "model": "Y31d",
+      "marketing_name": "Vivo Y31d",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86163007",
+      "brand": "Vivo",
+      "model": "Y400",
+      "marketing_name": "Vivo Y400",
+      "source": "grameenphone.com"
+    },
+    {
+      "tac": "86507508",
+      "brand": "Vivo",
+      "model": "Y500",
+      "marketing_name": "Vivo Y500",
+      "source": "grameenphone.com"
+    }
+  ]
+}
