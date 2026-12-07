@@ -47,6 +47,22 @@
         android:name="android.permission.WRITE_SECURE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
 
+    <!-- Crash-fix follow-up (2026-12-07): the app navigates to the
+         Modify system settings and Usage access pages
+         (PermissionManager, CapabilityProbe, SystemBrightnessSource)
+         but never DECLARED these two permissions, so Android greyed
+         out the WRITE_SETTINGS toggle and Rubidium never appeared in
+         the Usage access list at all. A special permission must be
+         declared before the system will list the app for it.
+         SYSTEM_ALERT_WINDOW likewise: the security audit links to the
+         overlay settings page. None of these is auto-granted; each
+         still needs the user to flip it on in Settings. -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
     <!-- W11.1 — Shizuku authorization: the manager app declares this
          dangerous permission and only lists apps that request it
          (docs/shizuku-notes.md). Without it Rubidium can never be
