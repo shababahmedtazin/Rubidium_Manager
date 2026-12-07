@@ -48,7 +48,7 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.Ref
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -115,7 +115,13 @@ fun ScreenshotsScreen(
     }
 
     val isSelectionMode = uiState.selectedIds.isNotEmpty()
-    val itemBounds = remember { mutableStateMapOf<String, Rect>() }
+    // Plain map, NOT snapshot state (2026-12-07): written from
+    // onGloballyPositioned during the layout pass (ScreenshotGridTile)
+    // and read only by the drag-select gesture. A SnapshotStateMap
+    // write during layout schedules a recomposition of this screen on
+    // every layout pass of every tile — remeasure churn that feeds
+    // both the jitter and the lazy-placement race.
+    val itemBounds = remember { mutableMapOf<String, Rect>() }
 
     val hasOverlayOpen = uiState.showOrganizeSheet ||
         uiState.showMoveSheet ||
@@ -327,16 +333,30 @@ fun ScreenshotsScreen(
                 )
             }
         } else {
+            // No Modifier.animateItem() on these tiles — deliberate
+            // (2026-12-07). Expanding/collapsing a duplicate pile
+            // inserts/removes items while the placement animation is
+            // in flight; on foundation 1.7.0 that raced the lookahead
+            // pass and crashed the app twice ("place is called on a
+            // deactivated node" / "Placement happened before
+            // lookahead", LazyListMeasuredItem.kt:247). Keys stay
+            // stable (it.stableKey), so identity and scroll position
+            // are still correct without the animation.
             val entries = uiState.gridEntries
             items(
                 items = entries,
-                key = { it.stableKey }
+                key = { it.stableKey },
+                // Fluidity (2026-12-07): the grid mixes two item types
+                // (duplicate piles and singles). Without contentType a
+                // change to one type recomposes both; the type tag lets
+                // the lazy layout reuse compositions per type.
+                contentType = { if (it is ScreenshotGridEntry.DuplicatePile) "pile" else "single" }
             ) { entry ->
                 when (entry) {
                     is ScreenshotGridEntry.DuplicatePile -> {
                         DuplicatePileGridTile(
                             pile = entry,
-                            modifier = Modifier.animateItem(),
+                            modifier = Modifier,
                             onTap = {
                                 triggerHaptic(false)
                                 viewModel.toggleStackExpanded(entry.groupId)
@@ -360,7 +380,7 @@ fun ScreenshotsScreen(
                             selected = selected,
                             isSelectionMode = isSelectionMode,
                             isPartOfExpandedStack = entry.stackGroupId != null,
-                            modifier = Modifier.animateItem(),
+                            modifier = Modifier,
                             onBoundsChanged = { rect -> itemBounds[item.id] = rect },
                             onTap = {
                                 triggerHaptic(false)
@@ -642,7 +662,10 @@ private fun ScreenshotGridTile(
     val typography = RubidiumTheme.typography
     val accent = colors.cleanHue
 
-    var myTopLeft by remember { mutableStateOf(Offset.Zero) }
+    // Plain remembered holder, NOT snapshot state: written from
+    // onGloballyPositioned during the layout pass and read only by
+    // the drag gesture (see the itemBounds note above).
+    val myTopLeft = remember { Ref<Offset>().apply { value = Offset.Zero } }
     val badgeText = when {
         item.duplicateGroupId != null -> "Dup"
         item.similarGroupId != null -> "Similar"
@@ -663,7 +686,7 @@ private fun ScreenshotGridTile(
         Modifier.pointerInput(item.id, isSelectionMode) {
             detectDragGestures { change, _ ->
                 change.consume()
-                onDragSelectAtRoot(myTopLeft + change.position)
+                onDragSelectAtRoot((myTopLeft.value ?: Offset.Zero) + change.position)
             }
         }
     } else Modifier
@@ -674,7 +697,7 @@ private fun ScreenshotGridTile(
             .aspectRatio(item.aspectRatio.coerceIn(0.55f, 0.85f))
             .onGloballyPositioned { coords ->
                 val bounds = coords.boundsInRoot()
-                myTopLeft = bounds.topLeft
+                myTopLeft.value = bounds.topLeft
                 onBoundsChanged(bounds)
             }
             .clip(RoundedCornerShape(radii.thumbnail))

@@ -1,5 +1,7 @@
 package com.shabab.rubidium.data.model
 
+import androidx.compose.runtime.Immutable
+
 enum class AppFilter(val label: String) {
     ALL("All"),
     USER("User"),
@@ -91,6 +93,12 @@ data class AppComponentsInfo(
         get() = activities.size + services.size + receivers.size + providers.size
 }
 
+// Fluidity (2026-12-07): @Immutable promises Compose the lists
+// (battery7d, wifi30dMb, mobile30dMb, permissions, ...) are never
+// mutated in place — the repository rebuilds records with copy().
+// Without it the plain List<> fields made AppRecord unstable, so
+// every Apps row recomposed on any parent recomposition.
+@Immutable
 data class AppRecord(
     val packageName: String,
     val name: String,

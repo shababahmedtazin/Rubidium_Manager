@@ -309,7 +309,7 @@ class RealSystemRepository(
     private fun readProcMeminfo(): Map<String, Float> = runCatching {
         File("/proc/meminfo").bufferedReader().useLines { lines ->
             lines.mapNotNull { line ->
-                val match = Regex("^(\\w+):\\s+(\\d+)\\s+kB").find(line) ?: return@mapNotNull null
+                val match = MEMINFO_LINE_REGEX.find(line) ?: return@mapNotNull null
                 match.groupValues[1] to (match.groupValues[2].toFloat() / 1024f)
             }.toMap()
         }
@@ -349,5 +349,11 @@ class RealSystemRepository(
     companion object {
         private const val HISTORY_POINTS = 60
         private const val NET_CEILING_KBPS = 5200f
+
+        // Fluidity (2026-12-07): the meminfo line regex was compiled
+        // inside the per-line lambda — ~50 compilations per read × 5
+        // Home subscribers × 1 Hz ≈ 250 Regex compiles/sec. One
+        // shared instance; Regex is thread-safe for find().
+        private val MEMINFO_LINE_REGEX = Regex("^(\\w+):\\s+(\\d+)\\s+kB")
     }
 }

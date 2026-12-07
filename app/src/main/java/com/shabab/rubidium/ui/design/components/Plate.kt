@@ -581,9 +581,13 @@ fun InkLazyScaffold(
     }
     val capsuleExtra = if (capsuleHeight > 0.dp) capsuleHeight + spacing.gap else 0.dp
     val targetBottomPad = dockBase + capsuleExtra + extraBottomClearance + navBottom
+    // Fluidity (2026-12-07): this pad feeds contentPadding.bottom of
+    // the LazyColumn, so the expressive spring re-measured the whole
+    // list on every animation frame (tab switch, overlay capsule
+    // appearing). A layout inset is not a visual element — snap to it.
     val effectiveBottomPad by animateDpAsState(
         targetValue = targetBottomPad,
-        animationSpec = if (motion.isReducedMotion) snap() else motion.expressiveSpring(),
+        animationSpec = snap(),
         label = "lazy_bottom_pad"
     )
     var expandedPlateHeightPx by remember(
@@ -781,9 +785,12 @@ fun InkGridScaffold(
     }
     val capsuleExtra = if (capsuleHeight > 0.dp) capsuleHeight + spacing.gap else 0.dp
     val targetBottomPad = dockBase + capsuleExtra + extraBottomClearance + navBottom
+    // Fluidity (2026-12-07): same as lazy_bottom_pad above — the pad
+    // feeds contentPadding.bottom of the LazyVerticalGrid, so a spring
+    // re-measured the whole grid per frame. Snap to it.
     val effectiveBottomPad by animateDpAsState(
         targetValue = targetBottomPad,
-        animationSpec = if (motion.isReducedMotion) snap() else motion.expressiveSpring(),
+        animationSpec = snap(),
         label = "grid_bottom_pad"
     )
     var expandedPlateHeightPx by remember(

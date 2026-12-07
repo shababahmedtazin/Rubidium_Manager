@@ -367,10 +367,15 @@ fun Modifier.inkPressable(
         Modifier
     }
 
-    this
-        .testTag(testTag)
-        .minimumInteractiveComponentSize()
-        .graphicsLayer {
+    // Fluidity (2026-12-07): a graphicsLayer forces a render layer
+    // (extra draw pass + offscreen compositing while scrolling) on
+    // every pressable even at rest, when scale is exactly 1f and
+    // nothing is translated. Apply it only while the press animation
+    // is actually running — finger down, or the spring still settling
+    // back to 1f after release (so the snap-back still animates).
+    val needsPressLayer = (isHardShift && isPressed && enabled) || scale != 1f
+    val pressLayerMod = if (needsPressLayer) {
+        Modifier.graphicsLayer {
             if (isHardShift && isPressed && enabled) {
                 translationX = shiftPx
                 translationY = shiftPx
@@ -379,6 +384,14 @@ fun Modifier.inkPressable(
                 scaleY = scale
             }
         }
+    } else {
+        Modifier
+    }
+
+    this
+        .testTag(testTag)
+        .minimumInteractiveComponentSize()
+        .then(pressLayerMod)
         .then(focusMod)
         .combinedClickable(
             interactionSource = resolvedSource,

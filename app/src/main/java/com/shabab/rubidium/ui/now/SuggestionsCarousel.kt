@@ -117,6 +117,16 @@ fun SuggestionsCarousel(
             val rowState = rememberLazyListState()
             val snapFling = rememberSnapFlingBehavior(lazyListState = rowState)
 
+            // No Modifier.animateItem() here — deliberate (2026-12-07).
+            // This list is rebuilt from live telemetry on every inputs
+            // tick, so items appear/disappear while the snap fling is
+            // running; placement animations on that path raced the
+            // lookahead pass and crashed the app twice
+            // ("place is called on a deactivated node" /
+            // "Placement happened before lookahead",
+            // LazyListMeasuredItem.kt:247, foundation 1.7.0). The BOM
+            // bump to 1.8.2 fixes the framework side; the animation
+            // stays off on this stream-fed list.
             LazyRow(
                 state = rowState,
                 flingBehavior = snapFling,
@@ -135,7 +145,7 @@ fun SuggestionsCarousel(
                         isMostUrgent = index == 0,
                         onOpenTool = onNavigateTool,
                         onDismissSnooze = snoozeForSevenDays,
-                        modifier = Modifier.animateItem()
+                        modifier = Modifier
                     )
                 }
             }

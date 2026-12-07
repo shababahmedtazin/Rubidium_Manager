@@ -37,6 +37,7 @@ import com.shabab.rubidium.domain.tools.ToolEntry
 import com.shabab.rubidium.domain.tools.ToolRegistry
 import com.shabab.rubidium.domain.tools.ToolRegistryStatusContext
 import com.shabab.rubidium.ui.files.FilesViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -47,6 +48,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -456,7 +458,7 @@ class NowViewModel(
             recentTools = recentToolsList,
             registryStatusContext = statusContext
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = NowUiState(isIdentityLoading = deviceIdentityRepository != null)

@@ -28,8 +28,14 @@ fun resolveAmbientPolicy(
     adaptiveDowngradeTier: AmbientMotionTier,
     usesShader: Boolean
 ): ResolvedAmbientPolicy {
-    val baseMaxFps = if (usesShader) 30f else 15f
+    // Fluidity cap (2026-12-07): FULL used to run the AGSL shader at
+    // 30 fps while the 1 Hz Home recompositions competed for the same
+    // 8.3 ms frame budget on 120 Hz displays — visible touch lag.
+    // 15 fps keeps the ambient motion alive at half the frame cost;
+    // the look is unchanged, only the repaint rate. (baseMaxFps was
+    // dead code carrying the same 30f — removed.)
     val reduceMotionFreeze = animatorScaleZero || reducedMotion
+    val fps = 15f
 
     if (
         mode == LivingBackgroundMode.OFF ||
@@ -57,7 +63,6 @@ fun resolveAmbientPolicy(
         AmbientMotionTier.FULL
     }
 
-    val fps = if (usesShader && tier == AmbientMotionTier.FULL) 30f else 15f
     val amplitude = LivingBudget.effectiveMultiplier(
         strength = strength,
         mode = mode,

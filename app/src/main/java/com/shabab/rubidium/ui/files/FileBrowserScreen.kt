@@ -43,7 +43,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -167,7 +166,24 @@ fun FileBrowserScreen(
     val siblingImages = remember(visibleItems) {
         visibleItems.filter { it.type == FileType.IMAGE }
     }
-    val itemBounds = remember { mutableStateMapOf<String, Rect>() }
+    // Folder child counts, computed once per node list (2026-12-07):
+    // the grid/list rows used to run allNodes.count { ... } per folder
+    // row per recomposition — O(allNodes) per visible folder.
+    val childCounts = remember(allNodes) {
+        allNodes.groupingBy { it.parentId }.eachCount()
+    }
+    // Grid rows, chunked once per visible list (2026-12-07): chunked(2)
+    // used to allocate a fresh list-of-lists on every recomposition.
+    // The row key stays membership-based (joinToString of the node
+    // ids): a first-id-only key would misidentify rows when an item
+    // is inserted above them and shift every row below it.
+    val chunkedRows = remember(visibleItems) { visibleItems.chunked(2) }
+    // Plain map, NOT snapshot state (2026-12-07): written from
+    // onGloballyPositioned during the layout pass and read only by
+    // the drag-select gesture — same reason as ScreenshotsScreen's
+    // itemBounds (snapshot writes during layout schedule a
+    // recomposition on every layout pass of every tile).
+    val itemBounds = remember { mutableMapOf<String, Rect>() }
 
     val hasOverlayOpen = uiState.readerTarget != null ||
         uiState.pasteProgress != null ||
@@ -510,7 +526,6 @@ fun FileBrowserScreen(
                         )
                     }
                 } else if (uiState.isGridMode) {
-                    val chunkedRows = visibleItems.chunked(2)
                     items(
                         items = chunkedRows,
                         key = { row -> row.joinToString("_") { "grid_${it.id}" } }
@@ -524,7 +539,7 @@ fun FileBrowserScreen(
                             rowNodes.forEach { node ->
                                 val selected = node.id in uiState.selectedIds
                                 val childCount = if (node.type == FileType.FOLDER) {
-                                    allNodes.count { it.parentId == node.id }
+                                    childCounts[node.id] ?: 0
                                 } else 0
                                 BrowserGridCard(
                                     node = node,
@@ -561,11 +576,15 @@ fun FileBrowserScreen(
                 } else {
                     items(
                         items = visibleItems,
-                        key = { it.id }
+                        key = { it.id },
+                        // Fluidity (2026-12-07): folder rows and file
+                        // rows are different compositions; the type tag
+                        // keeps their reuse pools separate.
+                        contentType = { it.type }
                     ) { node ->
                         val selected = node.id in uiState.selectedIds
                         val childCount = if (node.type == FileType.FOLDER) {
-                            allNodes.count { it.parentId == node.id }
+                            childCounts[node.id] ?: 0
                         } else 0
                         BrowserListRow(
                             node = node,

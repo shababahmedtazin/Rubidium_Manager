@@ -22,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -178,18 +179,28 @@ fun NowScreen(
     val visibleGlanceTiles = remember(layoutConfig.glanceTileVisibility) {
         layoutConfig.visibleGlanceTiles.toSet()
     }
-    val closureUi = remember(
-        suiteState.history,
-        uiState.usedCheckResume,
-        uiState.cleanReclaimableBytes,
-        dismissedClosureIds
-    ) {
-        resolveHomeClosure(
-            latestRun = suiteState.history.firstOrNull(),
-            usedCheckSummary = uiState.usedCheckResume,
-            cleanReclaimableBytes = uiState.cleanReclaimableBytes,
-            dismissedIds = dismissedClosureIds
-        )
+    // Same derivedStateOf treatment as closureUi below: filtering the
+    // sections list inside the lazy content rebuilt it on every Home
+    // recomposition (every 1 Hz tick). Structural list equality means
+    // identical sections emit no downstream recomposition.
+    val visibleSections by remember {
+        derivedStateOf { layoutConfig.sections.filter { it.visible } }
+    }
+    // derivedStateOf (not remember keyed on the raw lists): suiteState
+    // and uiState are rebuilt on every 1 Hz system tick, so a remember
+    // keyed on suiteState.history recomputed on every tick even when
+    // the latest run is unchanged. derivedStateOf only notifies
+    // downstream when the *result* changes, so identical ticks cost no
+    // recomposition of the closure card.
+    val closureUi by remember {
+        derivedStateOf {
+            resolveHomeClosure(
+                latestRun = suiteState.history.firstOrNull(),
+                usedCheckSummary = uiState.usedCheckResume,
+                cleanReclaimableBytes = uiState.cleanReclaimableBytes,
+                dismissedIds = dismissedClosureIds
+            )
+        }
     }
     val showFirstRunCard = !uiState.isIdentityLoading &&
         !dismissedFirstRun &&
@@ -197,10 +208,12 @@ fun NowScreen(
         usageSnapshot.pinnedToolIds.isEmpty() &&
         suiteState.history.isEmpty()
 
-    val daysSinceCheckup = remember(suiteState.history) {
-        val ts = suiteState.history.firstOrNull()?.timestamp
-        if (ts == null) null
-        else ((System.currentTimeMillis() - ts) / (24L * 60L * 60L * 1000L)).toInt().coerceAtLeast(0)
+    val daysSinceCheckup by remember {
+        derivedStateOf {
+            val ts = suiteState.history.firstOrNull()?.timestamp
+            if (ts == null) null
+            else ((System.currentTimeMillis() - ts) / (24L * 60L * 60L * 1000L)).toInt().coerceAtLeast(0)
+        }
     }
     // W9.5 — real inputs from the provider when one is wired (the
     // container); the fake defaults (with the real checkup age) only
@@ -301,8 +314,7 @@ fun NowScreen(
                 }
             }
 
-            layoutConfig.sections
-                .filter { it.visible }
+            visibleSections
                 .forEach { sectionPref ->
                     when (sectionPref.section) {
                         HomeSectionId.GLANCE -> item(key = "home_section_glance") {
