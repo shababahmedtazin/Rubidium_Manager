@@ -211,15 +211,14 @@ class RubidiumContainer(
             (testRepository as? DataStoreTestRepository)?.currentSuiteSnapshot()
         }
     )
-    val usedPhoneRepository: UsedPhoneRepository = createUsedPhoneRepository()
-    val utilityRepository: UtilityRepository = createUtilityRepository()
-    val batteryStatsRepository: BatteryStatsRepository = createBatteryStatsRepository()
-
-    /** W9.3 — alarm settings store (thresholds, alert mode, report time, rated capacity). */
-    val alarmPrefsStore: AlarmPrefsStore = AlarmPrefsStore(appContext)
-
     /**
      * W9.3 — real battery history / health repositories (Room-backed).
+     * Declared BEFORE [usedPhoneRepository]: [createUsedPhoneRepository]
+     * passes [batteryHealthRepository] into RealUsedPhoneRepository,
+     * and property initialisers run in declaration order — declared
+     * below, it was still null and the app crashed on launch with
+     * NPE "parameter batteryHealthRepository" (logcat 2026-12-07).
+     * Same trap as the W9.5 [database] ordering above.
      * Not gated on [useRealData]: the fakes were removed with the W9.3
      * screen wiring, so these screens always show real (possibly
      * empty) data. Shared instances: the Battery module reads health
@@ -229,6 +228,13 @@ class RubidiumContainer(
         RealBatteryHistoryRepository(appContext)
     val batteryHealthRepository: RealBatteryHealthRepository =
         RealBatteryHealthRepository(appContext)
+
+    val usedPhoneRepository: UsedPhoneRepository = createUsedPhoneRepository()
+    val utilityRepository: UtilityRepository = createUtilityRepository()
+    val batteryStatsRepository: BatteryStatsRepository = createBatteryStatsRepository()
+
+    /** W9.3 — alarm settings store (thresholds, alert mode, report time, rated capacity). */
+    val alarmPrefsStore: AlarmPrefsStore = AlarmPrefsStore(appContext)
 
     /**
      * W9.5 — Home suggestion inputs + the repositories that feed them.
