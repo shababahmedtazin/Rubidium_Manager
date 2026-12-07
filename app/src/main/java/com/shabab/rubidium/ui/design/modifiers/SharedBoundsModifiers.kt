@@ -34,7 +34,7 @@ fun Modifier.toolSharedElement(key: String): Modifier = composed {
     if (sharedScope != null && animScope != null) {
         with(sharedScope) {
             this@composed.sharedElement(
-                state = rememberSharedContentState(key = key),
+                sharedContentState = rememberSharedContentState(key = key),
                 animatedVisibilityScope = animScope
             )
         }

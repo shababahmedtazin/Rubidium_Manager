@@ -48,7 +48,6 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.Ref
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -664,8 +663,11 @@ private fun ScreenshotGridTile(
 
     // Plain remembered holder, NOT snapshot state: written from
     // onGloballyPositioned during the layout pass and read only by
-    // the drag gesture (see the itemBounds note above).
-    val myTopLeft = remember { Ref<Offset>().apply { value = Offset.Zero } }
+    // the drag gesture (see the itemBounds note above). Anonymous
+    // object holder, same pattern as FileBrowserScreen's coordsRef —
+    // androidx.compose.runtime.Ref does not exist, which is what the
+    // previous version wrongly imported.
+    val myTopLeft = remember { object { var value: Offset? = null } }
     val badgeText = when {
         item.duplicateGroupId != null -> "Dup"
         item.similarGroupId != null -> "Similar"

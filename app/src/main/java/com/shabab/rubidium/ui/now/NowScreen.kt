@@ -295,12 +295,13 @@ fun NowScreen(
                 HomeLoadingSkeletonSection()
             }
         } else {
-            if (closureUi != null) {
+            val closure = closureUi
+            if (closure != null) {
                 item(key = "home_closure_card") {
                     HomeClosureCard(
-                        closure = closureUi,
-                        onOpenTarget = { onNavigateTool(closureUi.targetRoute) },
-                        onDismiss = { dismissedClosureIds = dismissedClosureIds + closureUi.id }
+                        closure = closure,
+                        onOpenTarget = { onNavigateTool(closure.targetRoute) },
+                        onDismiss = { dismissedClosureIds = dismissedClosureIds + closure.id }
                     )
                 }
             }
