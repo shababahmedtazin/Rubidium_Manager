@@ -233,6 +233,7 @@ class FakeSystemRepository : SystemRepository {
 
         return SystemSnapshot(
             cpuLoadPercent = cpuWalk,
+            cpuFreqLoadPercent = cores.map { it.loadPercent }.average().toFloat(),
             cpuCores = cores,
             governor = gov,
             cpuHistory60s = cpuHist.toList(),
@@ -254,7 +255,17 @@ class FakeSystemRepository : SystemRepository {
             netHistory60s = netHist.toList(),
             cpuTempC = effectiveCpuTemp,
             batteryTempC = batTempWalk,
+            // Fake values (fake mode): average per-core load as the freq
+            // estimate, a plausible discharge power, and a headroom that
+            // follows the active thermal status (0 = cool, 1 = severe).
+            batteryPowerW = 2.6f,
             thermalStatus = activeThermal,
+            thermalHeadroom = when (activeThermal) {
+                ThermalStatus.NONE -> 0.12f
+                ThermalStatus.LIGHT -> 0.32f
+                ThermalStatus.MODERATE -> 0.58f
+                ThermalStatus.SEVERE -> 0.82f
+            },
             thermalHistory60s = thermHist.toList(),
             processes = procSeeds.map {
                 ProcessEntry(

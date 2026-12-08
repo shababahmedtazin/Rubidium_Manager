@@ -4,6 +4,7 @@ import com.shabab.rubidium.data.AppRepository
 import com.shabab.rubidium.data.model.AppBackupRecord
 import com.shabab.rubidium.data.model.AppRecord
 import com.shabab.rubidium.data.model.AppUndoToken
+import com.shabab.rubidium.data.model.ApkSharePreparation
 import com.shabab.rubidium.data.model.AutoBackupSchedule
 import com.shabab.rubidium.data.model.BackupDestination
 import com.shabab.rubidium.data.model.BackupProgressState
@@ -43,6 +44,14 @@ class FakeAppRepository : AppRepository {
     override fun observeAutoBackupSchedule(): Flow<AutoBackupSchedule> =
         scheduleState.asStateFlow()
 
+    /** W7.2 — the Fake's records are already fully detailed. */
+    override fun getAppDetail(packageName: String): Flow<ResourceState<AppRecord>> = flow {
+        emit(ResourceState.Loading)
+        val app = currentApps.firstOrNull { it.packageName == packageName }
+        if (app == null) emit(ResourceState.Error("Package not found"))
+        else emit(ResourceState.Success(app))
+    }
+
     override suspend fun launchApp(packageName: String): Result<String> {
         val app = currentApps.firstOrNull { it.packageName == packageName }
             ?: return Result.failure(IllegalArgumentException("Package not found"))
@@ -68,6 +77,18 @@ class FakeAppRepository : AppRepository {
         appsState.value = ResourceState.Success(currentApps)
         return Result.success(AppUndoToken(tokenId, userTargets))
     }
+
+    /**
+     * W7.4 — the demo data has no real APK files on the device, so there
+     * is nothing to copy or share. Real apps go through RealAppRepository.
+     */
+    override suspend fun prepareApkShare(
+        packageNames: Set<String>,
+        onProgress: (label: String, fraction: Float) -> Unit
+    ): Result<ApkSharePreparation> =
+        Result.failure(
+            IllegalStateException("The demo data has no real APK files — sharing works with real apps only")
+        )
 
     override suspend fun undoUninstall(token: AppUndoToken): Result<Unit> {
         val snapshot = appUndoMap.remove(token.id)

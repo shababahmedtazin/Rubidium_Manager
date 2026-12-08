@@ -144,6 +144,14 @@ internal object FakeAppSeedCatalog {
                 val wave = 0.72f + 0.35f * sin((idx * 1.3 + d * 0.9)).toFloat()
                 (s.batteryPct * wave).coerceAtLeast(0.1f)
             }
+            // W7.3 — Fake preview: 30-day battery wave + foreground/service
+            // minutes derived from the seed's battery share / fg fraction.
+            val bat30d = (0 until 30).map { d ->
+                val wave = 0.72f + 0.35f * sin((idx * 1.3 + d * 0.9)).toFloat()
+                (s.batteryPct * wave).coerceAtLeast(0.1f)
+            }
+            val fgMsToday = (s.batteryPct * 15f * 60_000f).toLong()
+            val svcMsToday = ((1f - s.fgFrac) * s.batteryPct * 8f * 60_000f).toLong()
             val wifi30 = (0 until 30).map { d ->
                 val wave = 0.55f + 0.60f * sin((idx * 0.7 + d * 0.45)).toFloat()
                 (s.wifiMb * wave).coerceAtLeast(0f)
@@ -187,7 +195,10 @@ internal object FakeAppSeedCatalog {
                 signing = buildSigningFor(s.pkg, s.name, s.system, s.debuggable, idx),
                 components = buildComponentsFor(s.pkg, s.system, idx),
                 nativeAbis = buildAbisFor(idx, s.system),
-                nativeLibraries = buildNativeLibsFor(s.pkg, idx, s.system)
+                nativeLibraries = buildNativeLibsFor(s.pkg, idx, s.system),
+                battery30d = bat30d,
+                foregroundMsToday = fgMsToday,
+                foregroundServiceMsToday = svcMsToday
             )
         }
     }

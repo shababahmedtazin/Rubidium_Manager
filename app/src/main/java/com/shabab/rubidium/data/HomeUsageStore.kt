@@ -57,6 +57,9 @@ data class HomeUsageSnapshot(
     val orderedRecents: List<String> = emptyList(),
     val pinnedToolIds: List<String> = emptyList(),
     val hasUsageData: Boolean = false,
+    /** W9.5 — total opens inside the 30-day window. Starter picks show
+     *  until this reaches [HomeUsageStore.STARTER_PICK_MIN_OPENS]. */
+    val totalOpens: Int = 0,
     val starterPicks: List<StarterPick> = HomeUsageStore.DEFAULT_STARTER_PICKS,
     val suggestedToolIds: List<String> = HomeUsageStore.STARTER_PICK_IDS,
     val mostUsedToolIds: List<String> = emptyList()
@@ -335,9 +338,13 @@ class HomeUsageStore(
                     .thenByDescending { it.lastOpenedAtMillis }
             )
             .map { it.toolId }
+        // Records are already pruned to the 30-day window, so this is
+        // the windowed open count the starter-pick gate counts on.
+        val totalOpens = payload.records.values.sumOf { it.openCount }
+        val showingStarters = totalOpens < STARTER_PICK_MIN_OPENS
 
-        val picksIfFresh = if (hasUsage) emptyList() else DEFAULT_STARTER_PICKS
-        val suggested = if (!hasUsage) {
+        val picksIfFresh = if (showingStarters) DEFAULT_STARTER_PICKS else emptyList()
+        val suggested = if (showingStarters) {
             STARTER_PICK_IDS
         } else {
             (payload.pinnedToolIds + mostUsed + payload.orderedRecents)
@@ -350,6 +357,7 @@ class HomeUsageStore(
             orderedRecents = payload.orderedRecents,
             pinnedToolIds = payload.pinnedToolIds,
             hasUsageData = hasUsage,
+            totalOpens = totalOpens,
             starterPicks = picksIfFresh,
             suggestedToolIds = suggested,
             mostUsedToolIds = mostUsed
@@ -361,6 +369,8 @@ class HomeUsageStore(
         const val WINDOW_30_DAYS_MS = 30L * 24L * 60L * 60L * 1000L
         const val MAX_RECENT_TOOLS = 20
         const val MAX_PINNED_TOOLS = 8
+        /** W9.5 — starter picks show until this many opens are recorded. */
+        const val STARTER_PICK_MIN_OPENS = 5
         private const val MAX_TIMESTAMPS_PER_TOOL = 500
         private const val MAX_SUGGESTED_TOOLS = 6
 

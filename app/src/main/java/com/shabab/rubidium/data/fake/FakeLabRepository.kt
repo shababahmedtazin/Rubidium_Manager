@@ -8,10 +8,16 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.shabab.rubidium.BuildConfig
 import com.shabab.rubidium.data.DataStoreTestRepository
 import com.shabab.rubidium.data.LabRepository
 import com.shabab.rubidium.data.PreferencesRepository
 import com.shabab.rubidium.data.TestRepository
+import com.shabab.rubidium.data.real.report.HtmlWriter
+import com.shabab.rubidium.data.real.report.JsonWriter
+import com.shabab.rubidium.data.real.report.ReportHeader
+import com.shabab.rubidium.data.real.report.ReportModelBuilder
+import com.shabab.rubidium.data.real.report.TextWriter
 import com.shabab.rubidium.data.model.BluetoothTelemetry
 import com.shabab.rubidium.data.model.CameraTelemetry
 import com.shabab.rubidium.data.model.CodecsDrmTelemetry
@@ -28,7 +34,6 @@ import com.shabab.rubidium.data.model.LabAvailability
 import com.shabab.rubidium.data.model.LabModuleSpec
 import com.shabab.rubidium.data.model.LabReportFormat
 import com.shabab.rubidium.data.model.LabSamplingRate
-import com.shabab.rubidium.data.model.LabSpecEntry
 import com.shabab.rubidium.data.model.LabSpecSearchHit
 import com.shabab.rubidium.data.model.LabTestOutcome
 import com.shabab.rubidium.data.model.MemoryTelemetry
@@ -651,24 +656,15 @@ class FakeLabRepository(
         module: LabModuleSpec,
         includeSensitive: Boolean
     ): String {
-        val sb = StringBuilder()
-        sb.appendLine("${module.name} — ${module.heroValue}${module.heroUnit?.let { " $it" }.orEmpty()}")
-        sb.appendLine(module.heroSubtitle)
-        module.specGroups.forEach { group ->
-            sb.appendLine()
-            sb.appendLine("[${group.title}]")
-            group.rows.forEach { row ->
-                sb.appendLine("  ${row.label}: ${formatSpecValue(row, includeSensitive)}")
-            }
-        }
-        if (module.advancedSpecs.isNotEmpty()) {
-            sb.appendLine()
-            sb.appendLine("[Advanced]")
-            module.advancedSpecs.forEach { row ->
-                sb.appendLine("  ${row.label}: ${formatSpecValue(row, includeSensitive)}")
-            }
-        }
-        return sb.toString().trim()
+        // W10.1 — same real writers as the real repository: one
+        // single-module model, rendered as text.
+        val header = ReportHeader.fromBuild(BuildConfig.VERSION_NAME)
+        val model = ReportModelBuilder.fromModules(
+            modules = listOf(enrichTestsModuleIfNeeded(module)),
+            header = header,
+            includeSensitive = includeSensitive
+        )
+        return TextWriter.write(model)
     }
 
     override fun generateReport(
@@ -677,205 +673,29 @@ class FakeLabRepository(
         format: LabReportFormat,
         includeSensitive: Boolean
     ): String {
-        val snapshot = latestTestSuiteSnapshot
-            ?: (testRepository as? DataStoreTestRepository)?.currentSuiteSnapshot()
-        val chosen = modules.filter { it.id in selectedIds }.map { mod ->
-            if (mod.id == "tests" && snapshot != null) {
-                enrichTestsModuleWithSnapshot(mod, snapshot)
-            } else {
-                mod
-            }
-        }
+        val chosen = modules.filter { it.id in selectedIds }.map { enrichTestsModuleIfNeeded(it) }
         if (chosen.isEmpty()) return ""
-        return when (format) {
-            LabReportFormat.TEXT -> buildTextReport(chosen, includeSensitive)
-            LabReportFormat.HTML -> buildHtmlReport(chosen, includeSensitive)
-            LabReportFormat.PDF -> buildPdfLayoutReport(chosen, includeSensitive)
-            LabReportFormat.JSON -> buildJsonReport(chosen, includeSensitive)
-        }
-    }
-
-    private fun enrichTestsModuleWithSnapshot(
-        module: LabModuleSpec,
-        snapshot: HardwareTestSuiteState
-    ): LabModuleSpec {
-        val groups = snapshot.groupedItems.map { (group, items) ->
-            com.shabab.rubidium.data.model.LabSpecGroupData(
-                id = "tst_${group.name.lowercase()}",
-                title = group.title,
-                rows = items.map { item ->
-                    val mvLabel = item.latestResult?.measuredValues
-                        ?.takeIf { it.isNotEmpty() }
-                        ?.entries
-                        ?.joinToString(", ") { "${it.key}: ${it.value}" }
-                    LabSpecEntry(
-                        id = "tst_item_${item.def.id}",
-                        label = item.def.title,
-                        value = if (mvLabel != null) {
-                            "${item.effectiveStatus.label} · $mvLabel"
-                        } else {
-                            item.effectiveStatus.label
-                        }
-                    )
-                }
-            )
-        }.toMutableList()
-
-        val perfRows = mutableListOf<LabSpecEntry>()
-        val perfItems = snapshot.items.filter { it.def.group == com.shabab.rubidium.data.model.TestGroup.PERFORMANCE }
-        perfItems.forEach { item ->
-            val runs = snapshot.benchmarkHistory[item.def.id].orEmpty()
-            val latestMetrics = item.latestResult?.measuredValues
-                ?.takeIf { it.isNotEmpty() }
-                ?.entries
-                ?.joinToString(", ") { "${it.key}: ${it.value}" }
-            if (latestMetrics != null || runs.isNotEmpty()) {
-                val historyLabel = runs.take(3).joinToString(" | ") { run ->
-                    val sec = run.secondaryLabel?.let { " ($it)" }.orEmpty()
-                    "${run.primaryLabel}$sec"
-                }
-                val combined = listOfNotNull(
-                    latestMetrics?.takeIf { it.isNotBlank() },
-                    historyLabel.takeIf { it.isNotBlank() }?.let { "History: $it" }
-                ).joinToString(" · ")
-                perfRows += LabSpecEntry(
-                    id = "tst_perf_${item.def.id}",
-                    label = item.def.title,
-                    value = combined.ifBlank { item.effectiveStatus.label }
-                )
-            }
-        }
-        if (perfRows.isNotEmpty()) {
-            perfRows += LabSpecEntry(
-                id = "tst_perf_scope_note",
-                label = "Scope",
-                value = "Scores and timings are relative to this app only"
-            )
-            groups += com.shabab.rubidium.data.model.LabSpecGroupData(
-                id = "tst_performance_benchmarks",
-                title = "Performance benchmarks (relative to this app only)",
-                rows = perfRows
-            )
-        }
-
-        return module.copy(
-            heroValue = "${snapshot.testedCount} / ${snapshot.totalCount}",
-            heroUnit = "tested",
-            shortSummary = "${snapshot.passCount} passed · ${snapshot.failCount} failed · ${snapshot.skippedCount} skipped",
-            specGroups = groups
+        val header = ReportHeader.fromBuild(BuildConfig.VERSION_NAME)
+        val model = ReportModelBuilder.fromModules(
+            modules = chosen,
+            header = header,
+            includeSensitive = includeSensitive
         )
-    }
-
-    private fun formatSpecValue(row: LabSpecEntry, includeSensitive: Boolean): String {
-        return when {
-            row.isUnsupportedRow -> "Not on this device"
-            row.isSensitive && !includeSensitive -> "•••• [Excluded]"
-            else -> row.value
+        return when (format) {
+            LabReportFormat.TEXT -> TextWriter.write(model)
+            LabReportFormat.HTML -> HtmlWriter.write(model)
+            LabReportFormat.JSON -> JsonWriter.write(model)
+            // No String form for PDF: the text rendering is the Copy
+            // fallback; real PDF bytes come from ReportRepository.
+            LabReportFormat.PDF -> TextWriter.write(model)
         }
     }
 
-    private fun buildTextReport(modules: List<LabModuleSpec>, includeSensitive: Boolean): String {
-        val sb = StringBuilder()
-        sb.appendLine("RUBIDIUM HARDWARE LAB REPORT")
-        sb.appendLine("Modules: ${modules.size} · Sensitive fields: ${if (includeSensitive) "Included" else "Redacted"}")
-        sb.appendLine("========================================")
-        modules.forEach { mod ->
-            sb.appendLine()
-            sb.appendLine("## ${mod.name} (${mod.group.title})")
-            sb.appendLine("Summary: ${mod.shortSummary}")
-            mod.specGroups.forEach { grp ->
-                sb.appendLine("  ${grp.title}:")
-                grp.rows.forEach { row ->
-                    sb.appendLine("    - ${row.label}: ${formatSpecValue(row, includeSensitive)}")
-                }
-            }
-            if (mod.advancedSpecs.isNotEmpty()) {
-                sb.appendLine("  Advanced:")
-                mod.advancedSpecs.forEach { row ->
-                    sb.appendLine("    - ${row.label}: ${formatSpecValue(row, includeSensitive)}")
-                }
-            }
-        }
-        return sb.toString().trim()
+    private fun enrichTestsModuleIfNeeded(module: LabModuleSpec): LabModuleSpec {
+        if (module.id != "tests") return module
+        val snapshot = (testRepository as? DataStoreTestRepository)?.currentSuiteSnapshot()
+            ?: latestTestSuiteSnapshot
+            ?: return module
+        return ReportModelBuilder.enrichTestsModule(module, snapshot)
     }
-
-    private fun buildHtmlReport(modules: List<LabModuleSpec>, includeSensitive: Boolean): String {
-        val sb = StringBuilder()
-        sb.appendLine("<!DOCTYPE html>")
-        sb.appendLine("<html><head><meta charset=\"utf-8\"><title>Rubidium Hardware Lab Report</title></head><body>")
-        sb.appendLine("<h1>Rubidium Hardware Lab Report</h1>")
-        sb.appendLine("<p>Modules: ${modules.size} &middot; Sensitive data: ${if (includeSensitive) "Included" else "Redacted"}</p>")
-        modules.forEach { mod ->
-            sb.appendLine("<section><h2>${escHtml(mod.name)}</h2><p>${escHtml(mod.shortSummary)}</p>")
-            mod.specGroups.forEach { grp ->
-                sb.appendLine("<h3>${escHtml(grp.title)}</h3><table>")
-                grp.rows.forEach { row ->
-                    val v = formatSpecValue(row, includeSensitive)
-                    sb.appendLine("<tr><th>${escHtml(row.label)}</th><td>${escHtml(v)}</td></tr>")
-                }
-                sb.appendLine("</table>")
-            }
-            if (mod.advancedSpecs.isNotEmpty()) {
-                sb.appendLine("<h3>Advanced</h3><table>")
-                mod.advancedSpecs.forEach { row ->
-                    val v = formatSpecValue(row, includeSensitive)
-                    sb.appendLine("<tr><th>${escHtml(row.label)}</th><td>${escHtml(v)}</td></tr>")
-                }
-                sb.appendLine("</table>")
-            }
-            sb.appendLine("</section>")
-        }
-        sb.appendLine("</body></html>")
-        return sb.toString().trim()
-    }
-
-    private fun buildPdfLayoutReport(modules: List<LabModuleSpec>, includeSensitive: Boolean): String {
-        val sb = StringBuilder()
-        sb.appendLine("%PDF-1.7 Printable Document Preview (A4)")
-        sb.appendLine("Header: Rubidium Hardware Lab · ${modules.size} module(s)")
-        sb.appendLine("Privacy: ${if (includeSensitive) "Sensitive IDs included" else "IMEI / serial / MAC / SSID redacted"}")
-        sb.appendLine("----------------------------------------")
-        modules.forEachIndexed { idx, mod ->
-            sb.appendLine("Page Block ${idx + 1}: ${mod.name} — ${mod.heroValue}${mod.heroUnit?.let { " $it" }.orEmpty()}")
-            (mod.specGroups.flatMap { it.rows } + mod.advancedSpecs).forEach { row ->
-                sb.appendLine("  ${row.label}: ${formatSpecValue(row, includeSensitive)}")
-            }
-        }
-        return sb.toString().trim()
-    }
-
-    private fun buildJsonReport(modules: List<LabModuleSpec>, includeSensitive: Boolean): String {
-        val sb = StringBuilder()
-        sb.appendLine("{")
-        sb.appendLine("  \"generator\": \"Rubidium Hardware Lab\",")
-        sb.appendLine("  \"includeSensitive\": $includeSensitive,")
-        sb.appendLine("  \"moduleCount\": ${modules.size},")
-        sb.appendLine("  \"modules\": [")
-        modules.forEachIndexed { mIdx, mod ->
-            sb.appendLine("    {")
-            sb.appendLine("      \"id\": \"${escJson(mod.id)}\",")
-            sb.appendLine("      \"name\": \"${escJson(mod.name)}\",")
-            sb.appendLine("      \"group\": \"${escJson(mod.group.title)}\",")
-            sb.appendLine("      \"summary\": \"${escJson(mod.shortSummary)}\",")
-            sb.appendLine("      \"specs\": [")
-            val allRows = mod.specGroups.flatMap { it.rows } + mod.advancedSpecs
-            allRows.forEachIndexed { rIdx, row ->
-                val v = formatSpecValue(row, includeSensitive)
-                val comma = if (rIdx < allRows.lastIndex) "," else ""
-                sb.appendLine("        {\"label\": \"${escJson(row.label)}\", \"value\": \"${escJson(v)}\"}$comma")
-            }
-            sb.appendLine("      ]")
-            val mComma = if (mIdx < modules.lastIndex) "," else ""
-            sb.appendLine("    }$mComma")
-        }
-        sb.appendLine("  ]")
-        sb.appendLine("}")
-        return sb.toString().trim()
-    }
-
-    private fun escHtml(s: String): String =
-        s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-    private fun escJson(s: String): String =
-        s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
 }

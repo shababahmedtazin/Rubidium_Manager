@@ -46,6 +46,19 @@ data class ImeiData(
             val tail = raw.takeLast(4).padStart(4, '*')
             return "•••••••••••$tail"
         }
+
+        /**
+         * W10.4 — report format: last 3 digits, spaced groups
+         * (`•••• •••• •••• 123`). Used by the Buyer's report and the
+         * Condition report when the user has NOT opted in to the full
+         * IMEI. Distinct from [maskImei] (last 4, unspaced), which
+         * the IMEI UI rows keep using.
+         */
+        fun maskImeiShort(raw: String): String {
+            val digits = raw.filter { it.isDigit() }
+            if (digits.isEmpty()) return "Not saved"
+            return "•••• •••• •••• ${digits.takeLast(3)}"
+        }
     }
 }
 

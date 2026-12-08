@@ -38,7 +38,36 @@ data class PingHostEntry(
     val latencyMs: Int? = null,
     val reachabilityOk: Boolean? = null,
     val statusNote: String = "Not checked",
-    val isChecking: Boolean = false
+    val isChecking: Boolean = false,
+    // W6.6 — TCP ping ×10 stats (min/avg/max/jitter/loss %).
+    val minMs: Int? = null,
+    val avgMs: Int? = null,
+    val maxMs: Int? = null,
+    val jitterMs: Int? = null,
+    val lossPct: Int? = null
+)
+
+/**
+ * W6.6 — the prompt's three default ping hosts, shared by the real and
+ * fake repositories so both start from the same list: 1.1.1.1, 8.8.8.8,
+ * www.google.com.
+ */
+internal fun defaultPingHostEntries(): List<PingHostEntry> = listOf(
+    PingHostEntry(
+        id = "host_cf",
+        label = "Cloudflare DNS",
+        hostUrl = "https://1.1.1.1"
+    ),
+    PingHostEntry(
+        id = "host_google_dns",
+        label = "Google DNS",
+        hostUrl = "https://8.8.8.8"
+    ),
+    PingHostEntry(
+        id = "host_google",
+        label = "Google Web",
+        hostUrl = "https://www.google.com"
+    )
 )
 
 data class SpeedTestSnapshot(

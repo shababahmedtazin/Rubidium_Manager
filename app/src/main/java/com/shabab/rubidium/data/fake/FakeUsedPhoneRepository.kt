@@ -35,6 +35,7 @@ import com.shabab.rubidium.data.model.SpecCheckLed
 import com.shabab.rubidium.data.model.SpecCheckRow
 import com.shabab.rubidium.data.model.SpecCheckSnapshot
 import com.shabab.rubidium.data.model.TestStatus
+import com.shabab.rubidium.data.real.work.BatteryLogPrefsStore
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
@@ -159,17 +160,28 @@ class FakeUsedPhoneRepository(
 
     override fun observeBatteryLog(): Flow<ResourceState<BatteryLogState>> = combine(
         batteryLogState,
-        batteryLogError
-    ) { log, hasError ->
+        batteryLogError,
+        // W9.6 — the persisted switch is the source of truth for the
+        // daily-snapshot flag (the worker reads the same store). The
+        // in-memory state still updates immediately on toggle; this
+        // re-applies the stored value so a restart can never show the
+        // switch on while the worker is off. No context (tests /
+        // previews) keeps the old in-memory-only behaviour.
+        appContext?.let { BatteryLogPrefsStore(it).observeDailySnapshotEnabled() }
+            ?: flowOf(true)
+    ) { log, hasError, storedEnabled ->
         if (hasError) {
             ResourceState.Error("Battery cycle history log unavailable")
         } else {
-            ResourceState.Success(log)
+            ResourceState.Success(log.copy(dailySnapshotEnabled = storedEnabled))
         }
     }
 
     override suspend fun setDailySnapshotEnabled(enabled: Boolean) {
         batteryLogState.update { it.copy(dailySnapshotEnabled = enabled) }
+        // W9.6 — persist for the DailyBatterySnapshotWorker (W10's real
+        // repository takes over this write).
+        appContext?.let { BatteryLogPrefsStore(it).setDailySnapshotEnabled(enabled) }
     }
 
     override suspend fun captureDailySnapshot(): Result<BatteryDailyLogEntry> {
@@ -179,8 +191,11 @@ class FakeUsedPhoneRepository(
             existingToday.copy(
                 endLevelPct = (existingToday.endLevelPct + 3).coerceAtMost(98),
                 chargeSessions = existingToday.chargeSessions + 1,
-                cyclesAdded = ((existingToday.cyclesAdded + 0.14f) * 100f).roundToInt() / 100f,
-                maxTempC = (existingToday.maxTempC + 0.4f).coerceAtMost(40.5f)
+                // Null stays null: a missing cycle count / max temp is
+                // never replaced with a guessed 0 (see
+                // BatteryDailyLogEntry).
+                cyclesAdded = existingToday.cyclesAdded?.let { ((it + 0.14f) * 100f).roundToInt() / 100f },
+                maxTempC = existingToday.maxTempC?.let { (it + 0.4f).coerceAtMost(40.5f) }
             )
         } else {
             BatteryDailyLogEntry(
@@ -197,7 +212,11 @@ class FakeUsedPhoneRepository(
             )
         }
         val updatedEntries = listOf(newEntry) + current.entries.filterNot { it.dateLabel == "Today" }
-        val updatedTrend = current.trend30dMah.dropLast(1) + newEntry.estimatedCapacityMah.toFloat()
+        // No estimated capacity yet (null until ≥ 2 valid sessions):
+        // keep the trend unchanged instead of inventing a 0 mAh point.
+        val updatedTrend = newEntry.estimatedCapacityMah?.let {
+            current.trend30dMah.dropLast(1) + it.toFloat()
+        } ?: current.trend30dMah
         batteryLogState.value = current.copy(
             lastSnapshotLabel = "Today · Just now",
             trend30dMah = updatedTrend,

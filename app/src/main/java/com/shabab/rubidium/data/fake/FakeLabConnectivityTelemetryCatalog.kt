@@ -16,6 +16,7 @@ import com.shabab.rubidium.data.model.UsbPortMode
 import com.shabab.rubidium.data.model.UsbTelemetry
 import com.shabab.rubidium.data.model.WifiNetworkEntry
 import com.shabab.rubidium.data.model.WifiTelemetry
+import com.shabab.rubidium.data.real.connectivity.GnssMath
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -309,7 +310,19 @@ internal object FakeLabConnectivityTelemetryCatalog {
             mockLocationDetected = false,
             capabilities = caps,
             constellations = constellations,
-            satellites = sats
+            satellites = sats,
+            // W6.4 — the fake shows a full fix; the dual-frequency flag
+            // is derived from its own satellite band labels, the same
+            // way the real reader derives it from live carriers.
+            hasFix = true,
+            verticalAccuracyMeters = 2.8f,
+            speedAccuracyMetersPerSec = 0.1f,
+            locationAgeMs = 800L,
+            ttffMs = 4200L,
+            isDualFrequency = sats.any { sat ->
+                sat.bandLabel.split("+").any { GnssMath.isDualFrequencyBand(it) }
+            },
+            isLocationEnabled = true
         )
     }
 
@@ -371,8 +384,7 @@ internal object FakeLabConnectivityTelemetryCatalog {
             chargingVolts = volts,
             chargingAmps = amps,
             chargingProtocol = proto,
-            peripherals = peripherals,
-            hapticsSummary = "0809 X-axis LRA · 175 Hz · PRIMITIVE_CLICK"
+            peripherals = peripherals
         )
     }
 }

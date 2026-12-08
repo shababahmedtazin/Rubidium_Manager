@@ -13,6 +13,7 @@ import com.shabab.rubidium.data.model.UsedCheckCatalog
 import com.shabab.rubidium.data.model.UsedCheckEvaluator
 import com.shabab.rubidium.data.model.UsedCheckMode
 import com.shabab.rubidium.data.model.UsedCheckPersistedState
+import com.shabab.rubidium.data.model.UsedCheckReportSnapshot
 import com.shabab.rubidium.data.model.UsedCheckResumeSummary
 import com.shabab.rubidium.data.model.UsedCheckStatus
 import kotlinx.coroutines.flow.Flow
@@ -40,9 +41,11 @@ class DataStoreUsedCheckRepository(
     }
 
     private val inMemoryFlow = MutableStateFlow(UsedCheckPersistedState())
+    private val inMemoryReportFlow = MutableStateFlow<UsedCheckReportSnapshot?>(null)
 
     private object Keys {
         val STATE_JSON = stringPreferencesKey("used_check_state_json")
+        val REPORT_JSON = stringPreferencesKey("used_check_report_json")
     }
 
     override val state: Flow<UsedCheckPersistedState> = if (appContext != null) {
@@ -61,6 +64,34 @@ class DataStoreUsedCheckRepository(
             }
     } else {
         inMemoryFlow
+    }
+
+    override fun observeReportSnapshot(): Flow<UsedCheckReportSnapshot?> = if (appContext != null) {
+        appContext.usedCheckDataStore.data
+            .catch { err ->
+                if (err is IOException) emit(emptyPreferences()) else throw err
+            }
+            .map { prefs ->
+                val raw = prefs[Keys.REPORT_JSON]
+                if (raw.isNullOrBlank()) {
+                    null
+                } else {
+                    runCatching { json.decodeFromString<UsedCheckReportSnapshot>(raw) }.getOrNull()
+                }
+            }
+    } else {
+        inMemoryReportFlow
+    }
+
+    override suspend fun saveReportSnapshot(snapshot: UsedCheckReportSnapshot) {
+        val ctx = appContext
+        if (ctx != null) {
+            ctx.usedCheckDataStore.edit { prefs ->
+                prefs[Keys.REPORT_JSON] = json.encodeToString(snapshot)
+            }
+        } else {
+            inMemoryReportFlow.value = snapshot
+        }
     }
 
     override fun observeResumeSummary(): Flow<UsedCheckResumeSummary?> = state.map { current ->

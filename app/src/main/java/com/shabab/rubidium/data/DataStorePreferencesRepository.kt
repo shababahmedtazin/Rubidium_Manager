@@ -58,6 +58,10 @@ class DataStorePreferencesRepository(
         val DEVICE_NAME_OVERRIDE = stringPreferencesKey("device_name_override")
         val SYSTEM_UI_OVERRIDE = stringPreferencesKey("system_ui_override")
         val SIMULATED_AVAILABILITY = stringPreferencesKey("simulated_availability")
+        val BATTERY_MONITOR_ENABLED = booleanPreferencesKey("battery_monitor_enabled")
+        val SOUND_METER_CALIBRATION_OFFSET_DB = floatPreferencesKey("sound_meter_calibration_offset_db")
+        val SPEED_TEST_PROVIDER_ID = stringPreferencesKey("speed_test_provider_id")
+        val SPEED_TEST_DISCLOSURE_SHOWN = booleanPreferencesKey("speed_test_disclosure_shown")
         val RECENT_TOOL_IDS = stringPreferencesKey("recent_tool_ids")
     }
 
@@ -122,6 +126,11 @@ class DataStorePreferencesRepository(
                 deviceNameOverride = prefs[Keys.DEVICE_NAME_OVERRIDE].orEmpty().trim().take(40),
                 systemUiOverride = prefs[Keys.SYSTEM_UI_OVERRIDE].orEmpty().trim().take(40),
                 simulatedAvailability = simulatedAvailability,
+                batteryMonitorEnabled = prefs[Keys.BATTERY_MONITOR_ENABLED] ?: false,
+                soundMeterCalibrationOffsetDb =
+                    (prefs[Keys.SOUND_METER_CALIBRATION_OFFSET_DB] ?: 0f).coerceIn(-20f, 20f),
+                speedTestProviderId = normalizeSpeedTestProviderId(prefs[Keys.SPEED_TEST_PROVIDER_ID]),
+                speedTestDisclosureShown = prefs[Keys.SPEED_TEST_DISCLOSURE_SHOWN] ?: false,
                 recentToolIds = prefs[Keys.RECENT_TOOL_IDS]
                     .orEmpty()
                     .split(',')
@@ -229,6 +238,32 @@ class DataStorePreferencesRepository(
 
     override suspend fun setSimulatedAvailability(mode: SimulatedAvailability) {
         context.instrumentDataStore.edit { it[Keys.SIMULATED_AVAILABILITY] = mode.name }
+    }
+
+    override suspend fun setBatteryMonitorEnabled(enabled: Boolean) {
+        context.instrumentDataStore.edit { it[Keys.BATTERY_MONITOR_ENABLED] = enabled }
+    }
+
+    override suspend fun setSoundMeterCalibrationOffsetDb(offsetDb: Float) {
+        context.instrumentDataStore.edit {
+            it[Keys.SOUND_METER_CALIBRATION_OFFSET_DB] = offsetDb.coerceIn(-20f, 20f)
+        }
+    }
+
+    override suspend fun setSpeedTestProviderId(providerId: String) {
+        context.instrumentDataStore.edit {
+            it[Keys.SPEED_TEST_PROVIDER_ID] = normalizeSpeedTestProviderId(providerId)
+        }
+    }
+
+    /** Unknown or missing stored ids fall back to NDT7 (the default provider). */
+    private fun normalizeSpeedTestProviderId(id: String?): String =
+        if (id == "ndt7" || id == "cloudflare") id else "ndt7"
+
+    override suspend fun setSpeedTestDisclosureShown(shown: Boolean) {
+        context.instrumentDataStore.edit {
+            it[Keys.SPEED_TEST_DISCLOSURE_SHOWN] = shown
+        }
     }
 
     override suspend fun recordRecentTool(toolId: String) {

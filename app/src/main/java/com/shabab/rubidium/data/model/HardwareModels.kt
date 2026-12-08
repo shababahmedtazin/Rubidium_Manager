@@ -172,6 +172,17 @@ data class DisplayCalibration(
     val savedAtLabel: String = "Built-in"
 )
 
+/** System brightness, read live from Settings.System. -1 = unreadable. */
+data class SystemBrightnessState(
+    val brightness255: Int = -1,
+    val auto: Boolean = false,
+    val canWrite: Boolean = false
+) {
+    /** 0..1 for sliders; -1 when unreadable. */
+    val brightness01: Float
+        get() = if (brightness255 < 0) -1f else brightness255 / 255f
+}
+
 enum class DisplayTestPattern(val title: String, val subtitle: String) {
     DEAD_PIXEL_RED("Red Field", "Inspect for stuck dark or off-hue subpixels"),
     DEAD_PIXEL_GREEN("Green Field", "Inspect green subpixel uniformity"),

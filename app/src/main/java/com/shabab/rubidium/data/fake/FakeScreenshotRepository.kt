@@ -55,9 +55,11 @@ class FakeScreenshotRepository : ScreenshotRepository {
     }
 
     override suspend fun autoOrganizeAll(): Result<Map<ScreenshotAlbum, Int>> {
-        val counts = currentItems.groupingBy { it.album }.eachCount()
+        // W8.5 — the seeds are already in their albums (album matches the
+        // filename), so nothing moves; the ViewModel reports "Already
+        // organized" for an empty map.
         screenshotsState.value = ResourceState.Success(currentItems)
-        return Result.success(counts)
+        return Result.success(emptyMap())
     }
 
     override suspend fun restoreSamples() {

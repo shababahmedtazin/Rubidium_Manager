@@ -236,9 +236,14 @@ class DataStoreTestRepository(
     }
 
     override suspend fun resetAllResults() {
+        // W10.6 — "Reset test results" clears everything the suite
+        // shows: latest results, the diagnostic-run history and the
+        // benchmark history (the Hub LEDs derive from the results, so
+        // they clear with them). Previously the run history survived.
         updatePayload { current ->
             current.copy(
                 results = emptyMap(),
+                history = emptyList(),
                 benchmarkHistory = emptyMap()
             )
         }

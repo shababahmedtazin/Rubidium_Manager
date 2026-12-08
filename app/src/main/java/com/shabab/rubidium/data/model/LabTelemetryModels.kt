@@ -7,6 +7,16 @@ enum class LabSamplingRate(val label: String, val millis: Long) {
     S_5("5s", 5_000L)
 }
 
+/**
+ * W10.6 — the Settings "Monitoring interval" ([SamplingRate]) is the
+ * one interval for every live sampler. Lab modules take a
+ * [LabSamplingRate]; both enums share the same four steps, so the
+ * mapping is by interval millis, never by ordinal.
+ */
+fun samplingRateToLab(rate: SamplingRate): LabSamplingRate =
+    LabSamplingRate.entries.firstOrNull { it.millis == rate.millis }
+        ?: LabSamplingRate.S_1
+
 enum class CpuClusterKind(val label: String, val coreTitle: String) {
     PRIME("Prime", "Cortex-A720"),
     PERFORMANCE("Performance", "Cortex-A720"),
@@ -47,7 +57,11 @@ data class GpuTelemetry(
     val loadPercent: Float,
     val freqAndLoadLimited: Boolean,
     val extensions: List<String>,
-    val openGlDriverBuildAndDate: String = "V@0762.0 (GIT@4c8a91e, 2026-01-18)"
+    /** W3.1 — "—" until the W3.3 EGL probe fills it in. */
+    val openGlDriverBuildAndDate: String = "—",
+    /** W3.3 — rolling 60-sample live histories; empty until real samples exist. */
+    val freqHistory60s: List<Float> = emptyList(),
+    val loadHistory60s: List<Float> = emptyList()
 )
 
 data class SocTopologyCluster(
@@ -77,18 +91,23 @@ data class SocTelemetry(
     val abiList: List<String>,
     val topologyClusters: List<SocTopologyCluster>,
     val sharedL3Label: String,
-    val vendorName: String = "Qualcomm",
-    val vendorMonogram: String = "Q",
-    val modelCodename: String = "Snapdragon 7 Gen 4 (SM7675 / parrot)",
-    val clusterCount: Int = 3,
-    val clusterSummaries: List<String> = listOf("1 × 2.63 GHz", "3 × 2.40 GHz", "4 × 1.80 GHz"),
-    val microarchitecturePerCluster: String = "1× Cortex-A720 · 3× Cortex-A720 · 4× Cortex-A520",
-    val cpuMode: String = "64-bit (32-bit / 64-bit capable)",
-    val machineArchitecture: String = "aarch64",
-    val processTechnology: String = "4 nm FinFET",
-    val foundryAndNode: String = "TSMC · 4 nm (N4P)",
-    val revisionPerCluster: String = "Prime r0p2 · Perf r0p2 · Eff r0p1",
-    val clockSpeedRange: String = "403 MHz – 2,630 MHz"
+    /**
+     * W3.1 — these used to default to the fake Snapdragon 7 Gen 4 values.
+     * They are "—"/empty now; the real reader (and the fake catalog) pass
+     * explicit values, so a forgotten field can never leak a fake SoC.
+     */
+    val vendorName: String = "—",
+    val vendorMonogram: String = "—",
+    val modelCodename: String = "—",
+    val clusterCount: Int = 0,
+    val clusterSummaries: List<String> = emptyList(),
+    val microarchitecturePerCluster: String = "—",
+    val cpuMode: String = "—",
+    val machineArchitecture: String = "—",
+    val processTechnology: String = "—",
+    val foundryAndNode: String = "—",
+    val revisionPerCluster: String = "—",
+    val clockSpeedRange: String = "—"
 ) {
     val allCores: List<CpuCoreTelemetry>
         get() = clusters.flatMap { it.cores }.sortedBy { it.index }
@@ -166,7 +185,9 @@ enum class ThermalZoneGroup(val label: String) {
     USB_PORT("USB port"),
     FLASH_LED("Flash LED"),
     PMICS("PMICs"),
-    RF_TRANSCEIVER("RF transceiver")
+    RF_TRANSCEIVER("RF transceiver"),
+    /** W3.4 — fallback for zone types matching no group. */
+    OTHER("Other")
 }
 
 enum class ThermalSeverityLevel(val label: String) {
@@ -193,7 +214,11 @@ data class ThermalThrottleEvent(
     val severity: ThermalSeverityLevel,
     val zoneName: String,
     val peakTempC: Float,
-    val deltaC: Float
+    val deltaC: Float,
+    /** W3.4 — severity before the change (null for fake/legacy events). */
+    val fromSeverity: ThermalSeverityLevel? = null,
+    /** W3.4 — exact PowerManager name (Critical/Emergency/Shutdown), else null. */
+    val exactStatusName: String? = null
 )
 
 data class ThermalTelemetry(
@@ -201,8 +226,11 @@ data class ThermalTelemetry(
     val highestTempC: Float,
     val batteryTempC: Float,
     val severity: ThermalSeverityLevel,
+    /** Raw PowerManager headroom: 0 = cool, 1 = severe threshold; −1 when unsupported (meter hidden). */
     val headroomFraction: Float,
     val headroomForecast: String,
+    /** W3.4 — API 35 headroom thresholds (Light/Moderate/Severe marks); empty when unavailable. */
+    val headroomThresholds: List<Float> = emptyList(),
     val zonesUnreadable: Boolean,
     val zones: List<ThermalZoneReading>,
     val throttlingEvents: List<ThermalThrottleEvent>,
@@ -256,7 +284,9 @@ enum class Camera2SupportLevel(val label: String) {
     LEGACY("LEGACY"),
     LIMITED("LIMITED"),
     FULL("FULL"),
-    LEVEL_3("LEVEL_3")
+    LEVEL_3("LEVEL_3"),
+    /** W5.1 — external (e.g. USB) cameras, INFO_SUPPORTED_HARDWARE_LEVEL_EXTERNAL. */
+    EXTERNAL("EXTERNAL")
 }
 
 data class CameraLensSpec(
@@ -317,7 +347,13 @@ enum class SystemFeatureCategory(val label: String) {
     SOFTWARE("Software"),
     CAMERA("Camera"),
     SENSORS("Sensors"),
-    OTHER("Other")
+    OTHER("Other"),
+    /**
+     * W2.1 — shared libraries from PackageManager.getSystemSharedLibraryNames().
+     * The features dialog builds its filter chips from this enum, so this
+     * category gets its own "Shared libraries" chip with no UI change.
+     */
+    SHARED_LIBRARY("Shared libraries")
 }
 
 data class DeviceFeatureEntry(
@@ -420,6 +456,8 @@ data class MediaCodecSpec(
     val isEncoder: Boolean,
     val isHardware: Boolean,
     val isSecureSupported: Boolean,
+    /** Extra capability features, e.g. "Tunneled playback", "Low latency". Empty when none are reported. */
+    val features: List<String> = emptyList(),
     val maxResolutionOrRate: String,
     val bitrateRange: String,
     val frameRatesOrChannels: String,
@@ -451,7 +489,9 @@ data class CodecsDrmTelemetry(
     val playReadyStatus: String?,
     val audioDevices: List<AudioOutputDeviceSpec>,
     val spatializerSupported: Boolean,
-    val spatializerDetails: String
+    val spatializerDetails: String,
+    /** W5.4 — real output capabilities, e.g. "48 kHz · 192 frames/buffer". "—" when unreadable. */
+    val audioCapabilitiesSummary: String = "—"
 )
 
 enum class HardwareDetectionState {

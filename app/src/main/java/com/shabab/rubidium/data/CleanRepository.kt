@@ -24,4 +24,11 @@ interface CleanRepository {
     suspend fun applySuggestion(id: String): Result<String>
     suspend fun updateAutoClean(transform: (AutoCleanConfig) -> AutoCleanConfig)
     suspend fun refresh(simulateError: Boolean = false)
+
+    /**
+     * W8.4 — permanently empties the Rubidium trash (the success screen's
+     * "Empty trash now"). Returns the bytes that were held in trash. The
+     * default is a no-op for repositories without a real trash (the Fake).
+     */
+    suspend fun emptyTrashNow(): Result<Long> = Result.success(0L)
 }

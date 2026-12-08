@@ -55,6 +55,14 @@ data class DeckSuggestion(
 
 data class SystemSnapshot(
     val cpuLoadPercent: Float,
+    /**
+     * W3.1 — average per-core frequency load estimate (current ÷ max × 100
+     * over cores with a readable frequency). This is what the UI shows as
+     * CPU load: /proc/stat system load is not exposed to apps, so
+     * [cpuLoadPercent] is only a /proc/stat reading when the file happens
+     * to be readable, and 0 + "cpu_load" in [unavailableFields] otherwise.
+     */
+    val cpuFreqLoadPercent: Float = 0f,
     val cpuCores: List<CpuCoreMetric>,
     val governor: CpuGovernor,
     val cpuHistory60s: List<Float>,
@@ -76,9 +84,20 @@ data class SystemSnapshot(
     val netHistory60s: List<Float>,
     val cpuTempC: Float,
     val batteryTempC: Float,
+    /** W3.2 — battery discharge power in watts, null when the device does not report it. */
+    val batteryPowerW: Float? = null,
     val thermalStatus: ThermalStatus,
+    /** W3.2 — raw PowerManager headroom: 0 = cool, 1 = severe-throttling threshold; null when unsupported. */
+    val thermalHeadroom: Float? = null,
     val thermalHistory60s: List<Float>,
-    val processes: List<ProcessEntry>
+    val processes: List<ProcessEntry>,
+    /**
+     * Fields this device will not reveal, named so the UI can say so instead
+     * of showing a made-up number. "processes" is always present on
+     * Android 8+ (per-app CPU/RAM is not exposed to third-party apps);
+     * "cpu_load" / "cpu_cores" appear when /proc or cpufreq is unreadable.
+     */
+    val unavailableFields: Set<String> = emptySet()
 ) {
     val ramPercent: Float
         get() = ((ramUsedMb.toFloat() / ramTotalMb.toFloat()) * 100f).coerceIn(0f, 100f)

@@ -1,6 +1,7 @@
 package com.shabab.rubidium.data
 
 import android.app.ActivityManager
+import android.app.usage.StorageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -9,9 +10,11 @@ import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.os.SystemClock
+import android.os.storage.StorageManager
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import com.shabab.rubidium.data.model.DeviceSpecItem
+import com.shabab.rubidium.data.real.IdentityDumpWriter
 import com.shabab.rubidium.domain.Formatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -51,6 +54,24 @@ class RealDeviceIdentityRepository(
 
     override fun isEncryptedAtRest(): Boolean =
         vault.hasEncryptedPayload() || imeiStore.hasEncryptedPayload()
+
+    /**
+     * W2.4 — "Dump identity" debug action. Writes identity-dump.json
+     * (every identity field + the filtered getprop map, no IMEI/serial)
+     * to the app files dir and returns its absolute path, so it can be
+     * pulled with:
+     *   adb shell run-as com.shabab.rubidium cat files/identity-dump.json > docs/identity-dump.json
+     */
+    override suspend fun writeIdentityDump(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val snapshot = refreshSnapshot()
+            val props = OemSkinDetector.readGetpropDumpCached()
+            val json = IdentityDumpWriter.buildDumpJson(snapshot, props)
+            val file = File(appContext.filesDir, "identity-dump.json")
+            file.writeText(json)
+            file.absolutePath
+        }
+    }
 
     private fun readIdentityInternal(imeis: ImeiData): DeviceIdentitySnapshot {
         val props = OemSkinDetector.readGetpropDumpCached()
@@ -281,18 +302,38 @@ class RealDeviceIdentityRepository(
                 )
             }
         }
-        runCatching {
-            val stat = StatFs(Environment.getDataDirectory().path)
-            val total = stat.totalBytes
-            val avail = stat.availableBytes
-            if (total > 0L) {
-                storageTotal = total
-                storageFree = avail.coerceAtLeast(0L)
-                romVariant = estimateStandardRomGb(total)
-                list += DeviceSpecItem("real_storage_variant", "ROM Variant (Estimated)", "$romVariant GB")
-                list += DeviceSpecItem("real_storage_total", "Internal Data Partition", Formatters.formatBytes(total))
-                list += DeviceSpecItem("real_storage_free", "Free Space", Formatters.formatBytes(avail))
+        // W2.4 — ROM variant is estimated from the StorageStatsManager
+        // total ("as Android reports", whole internal storage), not from
+        // StatFs of /data (the userdata partition alone is smaller than
+        // the flash and would underestimate the variant). StatFs stays
+        // as the fallback when the stats service throws.
+        var storageLabel = "Internal Storage (Total)"
+        val statsTotals = runCatching {
+            val statsManager = appContext.getSystemService(Context.STORAGE_STATS_SERVICE) as? StorageStatsManager
+            val total = statsManager?.getTotalBytes(StorageManager.UUID_DEFAULT) ?: 0L
+            val free = statsManager?.getFreeBytes(StorageManager.UUID_DEFAULT) ?: 0L
+            if (total > 0L) total to free.coerceAtLeast(0L) else null
+        }.getOrNull()
+        if (statsTotals != null) {
+            storageTotal = statsTotals.first
+            storageFree = statsTotals.second
+        } else {
+            runCatching {
+                val stat = StatFs(Environment.getDataDirectory().path)
+                val total = stat.totalBytes
+                val avail = stat.availableBytes
+                if (total > 0L) {
+                    storageTotal = total
+                    storageFree = avail.coerceAtLeast(0L)
+                    storageLabel = "Internal Data Partition"
+                }
             }
+        }
+        if (storageTotal > 0L) {
+            romVariant = estimateStandardRomGb(storageTotal)
+            list += DeviceSpecItem("real_storage_variant", "ROM Variant (Estimated)", "$romVariant GB")
+            list += DeviceSpecItem("real_storage_total", storageLabel, Formatters.formatBytes(storageTotal))
+            list += DeviceSpecItem("real_storage_free", "Free Space", Formatters.formatBytes(storageFree))
         }
         return MemStorageResult(
             specs = list,
