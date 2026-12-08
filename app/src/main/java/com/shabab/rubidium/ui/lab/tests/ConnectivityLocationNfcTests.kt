@@ -65,6 +65,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.shabab.rubidium.data.real.connectivity.ConnectivityMath
+import com.shabab.rubidium.data.real.connectivity.ConnectivityTestCriteria
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
@@ -73,7 +75,6 @@ import com.shabab.rubidium.ui.design.components.NumeralSize
 import com.shabab.rubidium.ui.design.components.Panel
 import com.shabab.rubidium.ui.design.components.ShapeTile
 import com.shabab.rubidium.ui.design.lab.LabPill
-import com.shabab.rubidium.ui.design.lab.maskLabSensitiveValue
 import com.shabab.rubidium.ui.design.modifiers.rememberInstrumentHaptic
 import com.shabab.rubidium.ui.design.shapes.RubidiumShape
 import kotlinx.coroutines.delay
@@ -83,8 +84,8 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-private const val GPS_MAX_WAIT_SECONDS = 90
-private const val GPS_TARGET_ACCURACY_METERS = 25f
+/** W6.6 — GPS pass threshold lives in ConnectivityTestCriteria (single source). */
+private val GPS_MAX_WAIT_SECONDS: Int get() = ConnectivityTestCriteria.GPS_MAX_WAIT_SECONDS
 
 internal data class GpsSatellitePoint(
     val azimuthDeg: Float,
@@ -338,9 +339,11 @@ internal fun TestLiveScope.GpsTest(
         return
     }
 
-    val targetMet = effective.accuracyMeters != null &&
-        effective.accuracyMeters <= GPS_TARGET_ACCURACY_METERS &&
-        effective.elapsedSeconds <= GPS_MAX_WAIT_SECONDS
+    // W6.6 — a fix at ≤25 m within the 90 s window (see ConnectivityTestCriteria).
+    val targetMet = ConnectivityTestCriteria.gpsTestPasses(
+        accuracyMeters = effective.accuracyMeters,
+        elapsedSeconds = effective.elapsedSeconds
+    )
 
     LaunchedEffect(targetMet, effective.accuracyMeters, effective.satellitesInUse, effective.ttffSeconds) {
         if (targetMet) {
@@ -389,6 +392,25 @@ internal fun TestLiveScope.GpsTest(
                 instruction = "Step outdoors under open sky. Pass triggers automatically when accuracy reaches 25 m or better within 90 seconds.",
                 testTag = "gps_test_instruction"
             )
+        }
+
+        // W6.6 — indoor timeout: say why it failed and what to do.
+        if (effective.timedOut) {
+            item(key = "gps_timeout_hint") {
+                Panel(testTag = "gps_test_timeout_panel") {
+                    Text(
+                        text = "No fix in 90 seconds",
+                        style = typography.panelTitle,
+                        color = colors.ink
+                    )
+                    Spacer(Modifier.height(spacing.xs))
+                    Text(
+                        text = "GPS needs a clear view of the sky — try near a window or outdoors. If you are indoors, you can Skip this test and retry outside.",
+                        style = typography.body,
+                        color = colors.muted
+                    )
+                }
+            }
         }
 
         if (hasLocationPermission && !effective.locationEnabled) {
@@ -631,6 +653,8 @@ internal fun TestLiveScope.GpsTest(
 
 internal data class NfcTagDetails(
     val uidHex: String,
+    /** W6.6 — first/last byte shown, middle hidden ("04:••:••:A3"). */
+    val maskedUid: String,
     val tagType: String,
     val technologies: List<String>,
     val ndefStatus: String
@@ -661,6 +685,7 @@ private fun parseNfcTag(tag: Tag): NfcTagDetails {
     }
     return NfcTagDetails(
         uidHex = uidHex.ifEmpty { "Unavailable" },
+        maskedUid = ConnectivityMath.maskTagUid(tag.id ?: byteArrayOf()),
         tagType = tagType,
         technologies = techList,
         ndefStatus = ndefStatus
@@ -713,11 +738,12 @@ internal fun TestLiveScope.NfcTest(
         }
         val mainHandler = Handler(Looper.getMainLooper())
         val activity = context.findActivity()
+        // W6.6 — prompt's flags: A/B/F/V + no platform sounds.
         val readerFlags = NfcAdapter.FLAG_READER_NFC_A or
             NfcAdapter.FLAG_READER_NFC_B or
             NfcAdapter.FLAG_READER_NFC_F or
             NfcAdapter.FLAG_READER_NFC_V or
-            NfcAdapter.FLAG_READER_NFC_BARCODE
+            NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
 
         val readerCallback = NfcAdapter.ReaderCallback { tag ->
             val details = parseNfcTag(tag)
@@ -874,6 +900,12 @@ internal fun TestLiveScope.NfcTest(
                                     style = typography.panelTitle,
                                     color = colors.ink
                                 )
+                                // W6.6 — prompt's hint: cards work, and only the type is read.
+                                Text(
+                                    text = "No NFC tag? Try a bank card or transit card (we only read its type, never data).",
+                                    style = typography.label,
+                                    color = colors.muted
+                                )
                             }
                         }
                         LabPill(
@@ -888,10 +920,11 @@ internal fun TestLiveScope.NfcTest(
 
         effective.detectedTag?.let { tag ->
             item(key = "nfc_detected_panel") {
+                // W6.6 — masked by default (first/last byte), eye reveals full UID.
                 val displayedUid = if (uidRevealed) {
                     tag.uidHex
                 } else {
-                    maskLabSensitiveValue(tag.uidHex)
+                    tag.maskedUid
                 }
                 Panel(testTag = "nfc_test_detected_panel") {
                     Text(

@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.shabab.rubidium.data.ResumeEntry
 import com.shabab.rubidium.data.model.HardwareTestCatalog
+import com.shabab.rubidium.data.model.TestGroup
 import com.shabab.rubidium.domain.tools.ToolEntry
 import com.shabab.rubidium.domain.tools.ToolGroup
 import com.shabab.rubidium.domain.tools.ToolRegistry
@@ -74,7 +75,8 @@ enum class ToolsSectionAnchor(
     USED_PHONE("used_phone", "Used phone", "sec_used_phone"),
     INSPECT("inspect", "Inspect", "sec_inspect"),
     MONITOR("monitor", "Monitor", "sec_monitor"),
-    UTILITIES("utilities", "Utilities", "sec_utilities")
+    UTILITIES("utilities", "Utilities", "sec_utilities"),
+    FILES("files", "Files", "sec_files")
 }
 
 private data class DiagnoseGroupTileSpec(
@@ -83,13 +85,36 @@ private data class DiagnoseGroupTileSpec(
     val status: String
 )
 
+// The status strings used to be invented progress counts ("4 of 6
+// tested") that did not match the catalog and were never updated by
+// real runs. They are now the honest catalog size per group — the
+// number of checks the tile's queue runs. Live per-test progress
+// is shown on the tests screen itself, not here.
 private val diagnoseTestGroupSpecs = listOf(
-    DiagnoseGroupTileSpec("test_screen_touch", RubidiumShape.GEM, "4 of 6 tested"),
-    DiagnoseGroupTileSpec("test_sound_haptics", RubidiumShape.SOFT_BURST, "3 of 4 tested"),
-    DiagnoseGroupTileSpec("test_cameras", RubidiumShape.FLOWER, "2 of 3 tested"),
-    DiagnoseGroupTileSpec("sensors", RubidiumShape.CLOVER_4, "5 of 6 tested"),
-    DiagnoseGroupTileSpec("test_connections", RubidiumShape.SUNNY, "3 of 5 tested"),
-    DiagnoseGroupTileSpec("test_controls", RubidiumShape.PENTAGON, "2 of 3 tested")
+    DiagnoseGroupTileSpec(
+        "test_screen_touch", RubidiumShape.GEM,
+        "${HardwareTestCatalog.definitions.count { it.group == TestGroup.SCREEN }} checks"
+    ),
+    DiagnoseGroupTileSpec(
+        "test_sound_haptics", RubidiumShape.SOFT_BURST,
+        "${HardwareTestCatalog.definitions.count { it.group == TestGroup.SOUND_AND_FEEL }} checks"
+    ),
+    DiagnoseGroupTileSpec(
+        "test_cameras", RubidiumShape.FLOWER,
+        "${HardwareTestCatalog.CAMERA_TEST_IDS.size} checks"
+    ),
+    DiagnoseGroupTileSpec(
+        "sensors", RubidiumShape.CLOVER_4,
+        "${HardwareTestCatalog.definitions.count { it.group == TestGroup.SENSORS }} checks"
+    ),
+    DiagnoseGroupTileSpec(
+        "test_connections", RubidiumShape.SUNNY,
+        "${HardwareTestCatalog.definitions.count { it.group == TestGroup.CONNECTIONS }} checks"
+    ),
+    DiagnoseGroupTileSpec(
+        "test_controls", RubidiumShape.PENTAGON,
+        "${HardwareTestCatalog.definitions.count { it.group == TestGroup.CONTROLS }} checks"
+    )
 )
 
 @Composable
@@ -396,7 +421,7 @@ fun LazyListScope.toolsWorkshopSections(
         )
     }
 
-    // (5) UTILITIES (+ Files quick tools)
+    // (5) UTILITIES
     item(key = ToolsSectionAnchor.UTILITIES.headerKey) {
         Spacer(Modifier.height(RubidiumTheme.spacing.sm))
         SectionHeader(title = "Utilities")
@@ -410,20 +435,13 @@ fun LazyListScope.toolsWorkshopSections(
             onNavigateTool = onNavigateTool
         )
     }
-
-    item(key = "files_tools_header") {
-        Spacer(Modifier.height(RubidiumTheme.spacing.sm))
-        SectionHeader(title = "Files")
-    }
-
-    item(key = "files_tools_grid") {
-        val fileTools = remember { ToolRegistry.forGroup(ToolGroup.FILES) }
-        ToolEntryTwoColumnGrid(
-            entries = fileTools,
-            statusContext = data.registryStatusContext,
-            onNavigateTool = onNavigateTool
-        )
-    }
+    // NOTE: the Files section used to be defined here, after Utilities,
+    // but this function is only ever composed through
+    // toolsWorkshopPrefixSections, which stops at the INSPECT header —
+    // so the Files tiles never appeared. The Files section now lives in
+    // toolsWorkshopSections2 (after Utilities, before System shortcuts)
+    // and this copy was removed so the "files_tools_grid" key cannot
+    // collide with it.
 }
 
 @Composable

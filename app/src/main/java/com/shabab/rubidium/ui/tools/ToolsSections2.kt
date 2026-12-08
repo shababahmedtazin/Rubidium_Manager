@@ -269,6 +269,24 @@ fun LazyListScope.toolsWorkshopSections2(
         )
     }
 
+    // (5b) FILES — Clean up, Duplicates, Screenshots, Backup. This
+    // section used to be defined at the end of toolsWorkshopSections
+    // but was never composed (the prefix stops at INSPECT), so the
+    // four Files tiles never appeared on the Tools tab.
+    item(key = ToolsSectionAnchor.FILES.headerKey) {
+        Spacer(Modifier.height(RubidiumTheme.spacing.sm))
+        SectionHeader(title = "Files")
+    }
+
+    item(key = "files_tools_grid") {
+        val fileTools = remember { ToolRegistry.forGroup(ToolGroup.FILES) }
+        SectionToolGrid(
+            entries = fileTools,
+            statusContext = data.registryStatusContext,
+            onNavigateTool = onNavigateTool
+        )
+    }
+
     // (6) SYSTEM SHORTCUTS
     item(key = "system_shortcuts_header") {
         Spacer(Modifier.height(RubidiumTheme.spacing.sm))

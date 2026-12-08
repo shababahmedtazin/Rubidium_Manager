@@ -29,6 +29,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +54,7 @@ import com.shabab.rubidium.ui.design.lab.LabPill
 import com.shabab.rubidium.ui.design.modifiers.controlOutline
 import com.shabab.rubidium.ui.design.modifiers.rememberInstrumentHaptic
 import com.shabab.rubidium.ui.design.shapes.RubidiumShape
+import kotlinx.coroutines.launch
 
 /**
  * Final Buyer Verdict screen: butter-flooded plate with a 72sp count-up grade,
@@ -72,6 +74,7 @@ fun VerdictScreen(
     onShareReport: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val colors = RubidiumTheme.colors
     val radii = RubidiumTheme.radii
     val spacing = RubidiumTheme.spacing
@@ -80,31 +83,14 @@ fun VerdictScreen(
     val motion = RubidiumTheme.motion
     val triggerHaptic = rememberInstrumentHaptic()
 
-    val verdict: UsedCheckVerdictReport = remember(
-        uiState.persisted,
-        uiState.savedImei1,
-        uiState.savedImei2,
-        uiState.batteryVerdict,
-        uiState.specSnapshot
-    ) {
-        UsedVerdict.evaluate(
-            UsedVerdictInput(
-                persisted = uiState.persisted,
-                savedImei1 = uiState.savedImei1,
-                savedImei2 = uiState.savedImei2,
-                batteryHealthPercent = uiState.batteryVerdict.healthPercent,
-                batteryCycles = uiState.batteryVerdict.cycles,
-                specDifferences = uiState.specSnapshot?.differenceCount ?: 0,
-                specMatched = uiState.specSnapshot?.matchedSpec != null
-            )
-        )
-    }
+    // W10.4 — the verdict comes from the single pure engine
+    // (UsedCheckEngine, via the ViewModel). The screen no longer
+    // re-grades: the grade on screen and the grade in the PDF are
+    // the same object.
+    val verdict: UsedCheckVerdictReport = uiState.buyerVerdict
 
-    val pdfDocument = remember(uiState.buyerReportDocument, verdict) {
-        uiState.buyerReportDocument.copy(
-            format = ConditionExportFormat.PDF,
-            verdict = verdict
-        )
+    val pdfDocument = remember(uiState.buyerReportDocument) {
+        uiState.buyerReportDocument.copy(format = ConditionExportFormat.PDF)
     }
 
     var targetRank by remember { mutableIntStateOf(0) }
@@ -172,7 +158,8 @@ fun VerdictScreen(
                 verticalArrangement = Arrangement.spacedBy(spacing.xs)
             ) {
                 LabPill(
-                    text = "Battery ${verdict.batteryVerdict.healthPercent}%",
+                    text = verdict.batteryVerdict.healthPercent?.let { "Battery $it%" }
+                        ?: "Battery needs a charge test",
                     hue = colors.surface
                 )
                 LabPill(
@@ -359,9 +346,11 @@ fun VerdictScreen(
                             if (onSaveReport != null) {
                                 onSaveReport()
                             } else {
-                                ReportExport.saveBuyerReportPdf(context, pdfDocument)
-                                    .onSuccess { file -> onShowSnackbar("Saved PDF: ${file.name}") }
-                                    .onFailure { onShowSnackbar("Unable to save PDF report") }
+                                scope.launch {
+                                    ReportExport.saveBuyerReportPdf(context, pdfDocument)
+                                        .onSuccess { file -> onShowSnackbar("Saved PDF: ${file.name}") }
+                                        .onFailure { onShowSnackbar("Unable to save PDF report") }
+                                }
                             }
                         },
                         modifier = Modifier.weight(1f)
@@ -376,8 +365,10 @@ fun VerdictScreen(
                             if (onShareReport != null) {
                                 onShareReport()
                             } else {
-                                ReportExport.shareBuyerReportPdf(context, pdfDocument)
-                                    .onFailure { onShowSnackbar("Unable to share PDF report") }
+                                scope.launch {
+                                    ReportExport.shareBuyerReportPdf(context, pdfDocument)
+                                        .onFailure { onShowSnackbar("Unable to share PDF report") }
+                                }
                             }
                         },
                         modifier = Modifier.weight(1.4f)

@@ -1,5 +1,8 @@
 package com.shabab.rubidium.ui.perf
 
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Process
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -32,10 +35,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.model.CpuGovernor
 import com.shabab.rubidium.data.model.NetworkTransport
 import com.shabab.rubidium.data.model.ProcessEntry
@@ -95,6 +99,18 @@ fun PerfScreen(
     }
 
     val snapshot = (uiState.systemState as? ResourceState.Success)?.data
+
+    // W2.2 — this app's own PSS, shown in the Processes tab when Android
+    // hides other apps' processes. Read once per composition; PSS is a
+    // snapshot, not a stream.
+    val perfContext = LocalContext.current
+    val ownPssKb = remember(perfContext) {
+        runCatching {
+            val am = perfContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            am.getProcessMemoryInfo(intArrayOf(Process.myPid()))
+                .firstOrNull()?.totalPss ?: 0
+        }.getOrDefault(0)
+    }
     val targetPlateHue = if (uiState.selectedTab == PerfTab.THERMAL) {
         when (snapshot?.thermalStatus) {
             ThermalStatus.SEVERE -> lerp(colors.hardwareHue, colors.danger, 0.85f)
@@ -119,7 +135,10 @@ fun PerfScreen(
             "—" to null
         } else {
             when (uiState.selectedTab) {
-                PerfTab.CPU -> "${snapshot.cpuLoadPercent.roundToInt()}" to "%"
+                // W3.2 — the hero shows the average frequency-load
+                // estimate (the honest CPU number); /proc/stat
+                // cpuLoadPercent is still in the CPU tab's details.
+                PerfTab.CPU -> "${snapshot.cpuFreqLoadPercent.roundToInt()}" to "%"
                 PerfTab.RAM -> "${snapshot.ramPercent.roundToInt()}" to "%"
                 PerfTab.NETWORK -> Formatters.formatNetSpeedFull(snapshot.netDownKbps).substringBefore(" ") to
                     Formatters.formatNetSpeedFull(snapshot.netDownKbps).substringAfter(" ", "")
@@ -294,6 +313,17 @@ fun PerfScreen(
                                 onSelectSort = viewModel::selectProcessSort
                             )
                         }
+                        // W2.2 — Android 8+ does not expose other apps'
+                        // processes to third-party apps, so the list is
+                        // empty by design. Say so (with this app's own
+                        // memory) instead of showing a misleading
+                        // "no matching processes" empty state.
+                        val processesRestricted = "processes" in data.unavailableFields
+                        if (processesRestricted) {
+                            item(key = "proc_restricted_info") {
+                                ProcessesRestrictedInfo(ownPssKb = ownPssKb)
+                            }
+                        }
                         val filtered = data.processes.filter { proc ->
                             uiState.processQuery.isBlank() ||
                                 proc.name.contains(uiState.processQuery, ignoreCase = true) ||
@@ -306,14 +336,16 @@ fun PerfScreen(
                             }
                         }
                         if (filtered.isEmpty()) {
-                            item(key = "proc_empty") {
-                                EmptyState(
-                                    title = "No matching processes",
-                                    subtitle = "Clear your PID or package query to view active tasks.",
-                                    accentColor = colors.hardwareHue,
-                                    actionLabel = "Clear filter",
-                                    onAction = { viewModel.updateProcessQuery("") }
-                                )
+                            if (!processesRestricted) {
+                                item(key = "proc_empty") {
+                                    EmptyState(
+                                        title = "No matching processes",
+                                        subtitle = "Clear your PID or package query to view active tasks.",
+                                        accentColor = colors.hardwareHue,
+                                        actionLabel = "Clear filter",
+                                        onAction = { viewModel.updateProcessQuery("") }
+                                    )
+                                }
                             }
                         } else {
                             items(
@@ -362,7 +394,7 @@ private fun CpuTabContent(
                 SignalDot(color = colors.signal)
                 Spacer(Modifier.width(spacing.sm))
                 Text(
-                    text = "60s CPU load",
+                    text = "60s CPU freq load (est.)",
                     style = typography.label,
                     color = colors.muted
                 )
@@ -375,14 +407,14 @@ private fun CpuTabContent(
             )
             Spacer(Modifier.height(spacing.gap))
             SegBar(
-                progress = snapshot.cpuLoadPercent / 100f,
+                progress = snapshot.cpuFreqLoadPercent / 100f,
                 hue = colors.hardwareHue,
                 height = sizes.segBarHeight
             )
             Spacer(Modifier.height(spacing.gap))
             DefinitionGrid(
                 items = listOf(
-                    DefinitionItem("Current load", "${snapshot.cpuLoadPercent.roundToInt()}%"),
+                    DefinitionItem("Avg freq load (est.)", "${snapshot.cpuFreqLoadPercent.roundToInt()}%"),
                     DefinitionItem("Peak clock", String.format(Locale.US, "%.2f GHz", peakMhz / 1000f)),
                     DefinitionItem("Active cores", "$activeCores / ${snapshot.cpuCores.size}"),
                     DefinitionItem("Governor", snapshot.governor.label)
@@ -629,11 +661,22 @@ private fun ThermalTabContent(
             )
             Spacer(Modifier.height(spacing.gap))
             DefinitionGrid(
+                // W3.2 — battery power and headroom rows appear only
+                // when the device reports them (null on unsupported
+                // devices). Headroom is the raw PowerManager value:
+                // 0 = cool, 1 = at the severe-throttling threshold.
                 items = listOf(
                     DefinitionItem("SoC die", Formatters.formatCelsius(snapshot.cpuTempC)),
                     DefinitionItem("Battery cell", Formatters.formatCelsius(snapshot.batteryTempC)),
                     DefinitionItem("Thermal state", snapshot.thermalStatus.label),
                     DefinitionItem("Governor", snapshot.governor.label)
+                ) + listOfNotNull(
+                    snapshot.batteryPowerW?.let { watts ->
+                        DefinitionItem("Battery power", String.format(Locale.US, "%.2f W", watts))
+                    },
+                    snapshot.thermalHeadroom?.let { headroom ->
+                        DefinitionItem("Headroom", "${(headroom * 100f).roundToInt()}% used")
+                    }
                 )
             )
         }
@@ -725,6 +768,36 @@ private fun ProcessesHeroAndFilter(
                     onClick = { onSelectSort(option) }
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ProcessesRestrictedInfo(ownPssKb: Int) {
+    val colors = RubidiumTheme.colors
+    val spacing = RubidiumTheme.spacing
+    val typography = RubidiumTheme.typography
+
+    Panel(testTag = "perf_processes_restricted") {
+        Text(
+            text = "Other apps' processes are not visible",
+            style = typography.panelTitle,
+            color = colors.ink
+        )
+        Spacer(Modifier.height(spacing.xs))
+        Text(
+            text = "Android does not let apps see other apps' processes. " +
+                "Showing this app's own memory instead.",
+            style = typography.label,
+            color = colors.muted
+        )
+        if (ownPssKb > 0) {
+            Spacer(Modifier.height(spacing.xs))
+            Text(
+                text = "This app (Rubidium): ${Formatters.formatBytes(ownPssKb * 1024L)} PSS",
+                style = typography.label,
+                color = colors.ink
+            )
         }
     }
 }

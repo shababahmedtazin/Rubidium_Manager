@@ -1,5 +1,8 @@
 package com.shabab.rubidium.ui.now
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -34,20 +37,26 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.shabab.rubidium.data.real.deviceart.DeviceArtSide
+import com.shabab.rubidium.data.real.deviceart.DeviceArtStore
 import com.shabab.rubidium.domain.FormatUtils
 import com.shabab.rubidium.domain.FormatUtils.withTabularFigures
 import com.shabab.rubidium.domain.Formatters
@@ -63,6 +72,7 @@ import com.shabab.rubidium.ui.design.modifiers.inkPressable
 import com.shabab.rubidium.ui.design.modifiers.rememberInstrumentHaptic
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.launch
 
 @Composable
 fun DeviceInfoAccordionSection(
@@ -188,6 +198,41 @@ fun DeviceInfoPanel(
     val sizes = RubidiumTheme.sizes
     val typography = RubidiumTheme.typography
 
+    // W10.5 — "Add my own photos": the Photo Picker copies the chosen
+    // image into filesDir/device_art/ (DeviceArtStore), downscaled to
+    // <=1200 px WebP; DeviceArt reloads via artNonce. The panel has no
+    // snackbar callback, so save/reset feedback is a plain line under
+    // the buttons. Nothing here touches the bundled catalog.
+    val context = LocalContext.current
+    val artScope = rememberCoroutineScope()
+    val artStore = remember(context) { DeviceArtStore(context.applicationContext) }
+    var artNonce by remember { mutableIntStateOf(0) }
+    var artMessage by remember { mutableStateOf("") }
+    var hasUserArt by remember { mutableStateOf(false) }
+    LaunchedEffect(uiState.aboutModel, artNonce) {
+        hasUserArt = artStore.hasUserPhotos(uiState.aboutModel)
+    }
+    val pickFrontPhoto = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        artScope.launch {
+            val ok = artStore.saveUserPhoto(uri, DeviceArtSide.FRONT, uiState.aboutModel)
+            artMessage = if (ok) "Front photo saved" else "Couldn't use that image"
+            if (ok) artNonce++
+        }
+    }
+    val pickBackPhoto = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        artScope.launch {
+            val ok = artStore.saveUserPhoto(uri, DeviceArtSide.BACK, uiState.aboutModel)
+            artMessage = if (ok) "Back photo saved" else "Couldn't use that image"
+            if (ok) artNonce++
+        }
+    }
+
     val ramStorageText = remember(uiState.aboutMemory) {
         val raw = uiState.aboutMemory
         if (raw != "—" && !raw.contains("Estimated", ignoreCase = true)) {
@@ -259,6 +304,7 @@ fun DeviceInfoPanel(
             DeviceArt(
                 modelName = uiState.aboutModel,
                 brandHint = uiState.deviceDisplayName,
+                reloadKey = artNonce,
                 testTag = "home_device_art",
                 modifier = Modifier
                     .weight(0.40f)
@@ -274,6 +320,64 @@ fun DeviceInfoPanel(
                 KeyFactBlock(label = "RAM + storage", value = ramStorageText, testTag = "home_fact_memory")
                 KeyFactBlock(label = "Security patch", value = securityPatchDisplay, testTag = "home_fact_patch")
             }
+        }
+
+        // W10.5 — own photos (Photo Picker) + Reset. The photos are
+        // copied into filesDir/device_art/, never referenced, so they
+        // survive the picker permission expiring.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = spacing.sm),
+            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            InkButton(
+                text = "Front photo",
+                testTag = "home_device_art_front_btn",
+                onClick = {
+                    pickFrontPhoto.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                variant = InkButtonVariant.TEXT,
+                compact = true
+            )
+            InkButton(
+                text = "Back photo",
+                testTag = "home_device_art_back_btn",
+                onClick = {
+                    pickBackPhoto.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                variant = InkButtonVariant.TEXT,
+                compact = true
+            )
+            if (hasUserArt) {
+                InkButton(
+                    text = "Reset",
+                    testTag = "home_device_art_reset_btn",
+                    onClick = {
+                        artScope.launch {
+                            if (artStore.resetUserPhotos(uiState.aboutModel)) {
+                                artMessage = "Photos removed — showing the drawn art"
+                                artNonce++
+                            }
+                        }
+                    },
+                    variant = InkButtonVariant.TEXT,
+                    compact = true
+                )
+            }
+        }
+        if (artMessage.isNotEmpty()) {
+            Text(
+                text = artMessage,
+                style = typography.label,
+                color = colors.muted,
+                modifier = Modifier.padding(top = spacing.xs)
+            )
         }
 
         HorizontalDivider(

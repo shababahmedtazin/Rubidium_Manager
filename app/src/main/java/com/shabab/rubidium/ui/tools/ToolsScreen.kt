@@ -14,8 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
-import com.shabab.rubidium.data.FakeResumeRepository
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.ResumeRepository
 import com.shabab.rubidium.data.model.ResourceState
 import com.shabab.rubidium.data.model.RubidiumSection
@@ -25,6 +24,7 @@ import com.shabab.rubidium.ui.design.components.InkLazyScaffold
 import com.shabab.rubidium.ui.design.components.LocalDockScrollToTopEvents
 import com.shabab.rubidium.ui.design.components.SearchOrbPaletteSheet
 import com.shabab.rubidium.ui.design.components.StateContainer
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 @Composable
@@ -35,10 +35,12 @@ fun ToolsScreen(
     modifier: Modifier = Modifier,
     topBarCollapsed: Boolean = false,
     listState: LazyListState = rememberLazyListState(),
-    resumeRepository: ResumeRepository = remember { FakeResumeRepository() }
+    /** W9.5 — null in previews: no Continue-first ordering. */
+    resumeRepository: ResumeRepository? = null
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val resumeEntry by resumeRepository.observeResume().collectAsStateWithLifecycle(initialValue = null)
+    val resumeEntry by (resumeRepository?.observeResume() ?: flowOf(null))
+        .collectAsStateWithLifecycle(initialValue = null)
     val colors = RubidiumTheme.colors
     val spacing = RubidiumTheme.spacing
     val motion = RubidiumTheme.motion
@@ -73,6 +75,8 @@ fun ToolsScreen(
             put(ToolsSectionAnchor.MONITOR, idx)
             idx += 3 // header, live perf hero, monitor tiles grid
             put(ToolsSectionAnchor.UTILITIES, idx)
+            idx += 2 // header, grid
+            put(ToolsSectionAnchor.FILES, idx)
         }
     }
 

@@ -44,7 +44,7 @@ import kotlin.math.roundToInt
 private val BATTERY_WIDE_MIN_HEIGHT = 132.dp
 private const val BATTERY_ATTENTION_BELOW_PCT = 20
 private const val STORAGE_ATTENTION_ABOVE_PCT = 90f
-private const val MEMORY_ATTENTION_ABOVE_PCT = 90f
+private const val MEMORY_ATTENTION_ABOVE_PCT = 88f // W2.2: attention when Available < 12% of Total
 
 data class BatteryGlanceUi(
     val levelPercent: Int = 82,
@@ -113,7 +113,11 @@ fun BatteryGlanceTile(
         } else {
             BatteryGlanceUi(
                 levelPercent = telemetry.levelPercent.roundToInt().coerceIn(0, 100),
-                wattsRounded = telemetry.chargeWatts.roundToInt().coerceAtLeast(1),
+                // W9.5 — no 1 W floor: the real repository already
+                // reports 0 W while discharging, and the old
+                // coerceAtLeast(1) invented "1 W" on a phone that was
+                // not charging at all.
+                wattsRounded = telemetry.chargeWatts.roundToInt().coerceAtLeast(0),
                 isCharging = telemetry.isCharging,
                 timeEstimateLabel = telemetry.timeEstimateLabel
             )
@@ -187,12 +191,14 @@ fun StorageGlanceTile(
     onNavigateTool: (String) -> Unit,
     modifier: Modifier = Modifier,
     fileRepository: FileRepository = remember { FakeFileRepository() },
-    systemRepository: SystemRepository = remember { FakeSystemRepository() }
+    systemRepository: SystemRepository = remember { FakeSystemRepository() },
+    // W10.6 — the Settings monitoring interval (was hardcoded 1 s).
+    samplingRate: SamplingRate = SamplingRate.S_1
 ) {
     val isVisible = rememberGlanceVisible()
     val nodesFlow = remember(fileRepository) { fileRepository.observeNodes() }
-    val systemFlow = remember(systemRepository, isVisible) {
-        systemRepository.observeSystem(SamplingRate.S_1, isPaused = !isVisible)
+    val systemFlow = remember(systemRepository, isVisible, samplingRate) {
+        systemRepository.observeSystem(samplingRate, isPaused = !isVisible)
     }
 
     val nodesRes = nodesFlow.collectAsGlanceState(initialValue = ResourceState.Loading)
@@ -279,11 +285,13 @@ fun StorageGlanceTile(
 fun MemoryGlanceTile(
     onNavigateTool: (String) -> Unit,
     modifier: Modifier = Modifier,
-    systemRepository: SystemRepository = remember { FakeSystemRepository() }
+    systemRepository: SystemRepository = remember { FakeSystemRepository() },
+    // W10.6 — the Settings monitoring interval (was hardcoded 1 s).
+    samplingRate: SamplingRate = SamplingRate.S_1
 ) {
     val isVisible = rememberGlanceVisible()
-    val systemFlow = remember(systemRepository, isVisible) {
-        systemRepository.observeSystem(SamplingRate.S_1, isPaused = !isVisible)
+    val systemFlow = remember(systemRepository, isVisible, samplingRate) {
+        systemRepository.observeSystem(samplingRate, isPaused = !isVisible)
     }
     val sysRes = systemFlow.collectAsGlanceState(initialValue = ResourceState.Loading)
     val snap = (sysRes as? ResourceState.Success<SystemSnapshot>)?.data

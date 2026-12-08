@@ -42,6 +42,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import com.shabab.rubidium.data.model.BenchmarkRunEntry
+import com.shabab.rubidium.data.model.TestStatus
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
@@ -102,6 +103,7 @@ fun TestLiveScope.CpuBenchmarkTest(
     var liveSpeedSeries by remember { mutableStateOf<List<Float>>(emptyList()) }
     var singleOutcome by remember { mutableStateOf<CpuBenchmarkOutcome?>(null) }
     var multiOutcome by remember { mutableStateOf<CpuBenchmarkOutcome?>(null) }
+    var sustainedOutcome by remember { mutableStateOf<CpuBenchmarkOutcome?>(null) }
     var sessionHistory by remember { mutableStateOf<List<BenchmarkRunEntry>>(emptyList()) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
 
@@ -139,8 +141,31 @@ fun TestLiveScope.CpuBenchmarkTest(
         }
     }
 
-    val startBenchmark: () -> Unit = {
-        if (!isRunning) {
+    PerformanceBackgroundAbortEffect(enabled = isRunning) {
+        cancelBenchmark("Stopped automatically: app went to background")
+    }
+
+    // Shared pre-start guard (W3.5): battery <20% and not charging, or
+    // already at SEVERE, refuses the run with a Skipped result.
+    val checkGuardAndRefuse: () -> Boolean = {
+        val decision = decidePerformanceGuard(
+            PerformanceGuardInputs(
+                batteryPct = latestSafety.batteryPct,
+                isCharging = latestSafety.isCharging,
+                isThermalSevereOrHigher = latestSafety.isThermalSevereOrHigher
+            )
+        )
+        if (decision is PerformanceGuardDecision.Refuse) {
+            statusNotice = decision.note
+            completeTest(TestStatus.SKIPPED, decision.note)
+            false
+        } else {
+            true
+        }
+    }
+
+    val launchBenchmark: (CpuBenchMode, Int, Boolean) -> Unit = { mode, seconds, isSustainedRun ->
+        if (!isRunning && checkGuardAndRefuse()) {
             triggerHaptic(false)
             stopFlag.set(false)
             abortReasonRef.set(null)
@@ -150,12 +175,12 @@ fun TestLiveScope.CpuBenchmarkTest(
             liveSpeedSeries = emptyList()
             isRunning = true
 
-            val modeAtStart = selectedMode
+            val modeAtStart = mode
             activeJob = scope.launch {
                 val outcome = withContext(Dispatchers.Default) {
                     executeCpuBenchmarkBlocking(
                         mode = modeAtStart,
-                        durationSeconds = durationSeconds,
+                        durationSeconds = seconds,
                         shouldStop = { stopFlag.get() },
                         abortReasonProvider = { abortReasonRef.get() },
                         currentTempProvider = { latestSafety.temperatureC },
@@ -179,14 +204,17 @@ fun TestLiveScope.CpuBenchmarkTest(
                     statusNotice = outcome.abortedReason
                     triggerHaptic(false)
                 } else {
-                    if (modeAtStart == CpuBenchMode.SINGLE_CORE) {
+                    if (isSustainedRun) {
+                        sustainedOutcome = outcome
+                    } else if (modeAtStart == CpuBenchMode.SINGLE_CORE) {
                         singleOutcome = outcome
                     } else {
                         multiOutcome = outcome
                     }
                     val sustainedLabel = String.format(Locale.US, "%.0f%%", outcome.sustainedPct)
+                    val runLabel = if (isSustainedRun) "Sustained (60s multi)" else modeAtStart.label
                     val mv = buildMap {
-                        put("mode", modeAtStart.label)
+                        put("mode", runLabel)
                         put("score", "${outcome.totalScore}")
                         singleOutcome?.let { put("singleScore", "${it.totalScore}") }
                         multiOutcome?.let { put("multiScore", "${it.totalScore}") }
@@ -201,14 +229,14 @@ fun TestLiveScope.CpuBenchmarkTest(
                             testId = "cpu_benchmark",
                             timestamp = System.currentTimeMillis(),
                             primaryScore = outcome.totalScore.toFloat(),
-                            primaryLabel = "${outcome.totalScore} pts (${modeAtStart.label})",
+                            primaryLabel = "${outcome.totalScore} pts ($runLabel)",
                             secondaryLabel = "Sustained $sustainedLabel · Peak ${String.format(Locale.US, "%.1f °C", outcome.peakTempC)}",
                             measuredValues = mv
                         )
                     ) + sessionHistory).take(10)
                     triggerHaptic(true)
                     suggestPass(
-                        note = "${modeAtStart.label} score ${outcome.totalScore} · Sustained $sustainedLabel",
+                        note = "$runLabel score ${outcome.totalScore} · Sustained $sustainedLabel",
                         measuredValues = mv
                     )
                 }
@@ -216,10 +244,18 @@ fun TestLiveScope.CpuBenchmarkTest(
         }
     }
 
+    val startBenchmark: () -> Unit = {
+        launchBenchmark(selectedMode, durationSeconds, false)
+    }
+
+    val startSustainedBenchmark: () -> Unit = {
+        launchBenchmark(CpuBenchMode.MULTI_CORE, 60, true)
+    }
+
     val activeOutcome = if (selectedMode == CpuBenchMode.SINGLE_CORE) {
-        singleOutcome ?: multiOutcome
+        singleOutcome ?: multiOutcome ?: sustainedOutcome
     } else {
-        multiOutcome ?: singleOutcome
+        multiOutcome ?: singleOutcome ?: sustainedOutcome
     }
     val combinedHistory = remember(sessionHistory, benchmarkHistory) {
         (sessionHistory + benchmarkHistory).distinctBy { it.timestamp }.take(10)
@@ -305,6 +341,15 @@ fun TestLiveScope.CpuBenchmarkTest(
                         onClick = startBenchmark,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Spacer(Modifier.height(spacing.sm))
+                    InkButton(
+                        text = "Run sustained test (60s multi-core)",
+                        testTag = "cpu_benchmark_sustained_btn",
+                        variant = InkButtonVariant.QUIET,
+                        icon = Icons.Rounded.PlayArrow,
+                        onClick = startSustainedBenchmark,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
 
                 statusNotice?.let { notice ->
@@ -374,7 +419,7 @@ fun TestLiveScope.CpuBenchmarkTest(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Sustained", style = typography.label, color = colors.muted)
                             Numeral(
-                                text = String.format(Locale.US, "%.0f%%", activeOutcome.sustainedPct),
+                                text = sustainedOutcome?.sustainedPct?.let { String.format(Locale.US, "%.0f%%", it) } ?: "—",
                                 size = NumeralSize.VITAL_22,
                                 color = colors.ink,
                                 modifier = Modifier.testTag("cpu_benchmark_sustained_result")
@@ -518,8 +563,29 @@ fun TestLiveScope.RamTest(
         }
     }
 
+    PerformanceBackgroundAbortEffect(enabled = isRunning) {
+        cancelRamTest("Stopped automatically: app went to background")
+    }
+
+    val checkRamGuardAndRefuse: () -> Boolean = {
+        val decision = decidePerformanceGuard(
+            PerformanceGuardInputs(
+                batteryPct = safety.batteryPct,
+                isCharging = safety.isCharging,
+                isThermalSevereOrHigher = safety.isThermalSevereOrHigher
+            )
+        )
+        if (decision is PerformanceGuardDecision.Refuse) {
+            phaseLabel = decision.note
+            completeTest(TestStatus.SKIPPED, decision.note)
+            false
+        } else {
+            true
+        }
+    }
+
     val startRamTest: () -> Unit = {
-        if (!isRunning) {
+        if (!isRunning && checkRamGuardAndRefuse()) {
             triggerHaptic(false)
             stopFlag.set(false)
             abortReasonRef.set(null)
@@ -715,7 +781,7 @@ fun TestLiveScope.RamTest(
 
         item(key = "ram_note") {
             PerformanceRelativeNotePanel(
-                extraNote = "Tests up to 25% of available RAM and aborts on low-memory warnings.",
+                extraNote = "Kotlin measurement; differs from native tools. Tests up to 25% of available RAM and aborts on low-memory warnings.",
                 testTag = "ram_test_relative_note"
             )
         }

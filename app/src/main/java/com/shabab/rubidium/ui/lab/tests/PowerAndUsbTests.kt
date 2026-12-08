@@ -4,11 +4,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.BatteryManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -36,7 +38,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.core.content.ContextCompat
+import com.shabab.rubidium.data.model.TestStatus
+import com.shabab.rubidium.data.real.connectivity.ChargerTestEvent
+import com.shabab.rubidium.data.real.connectivity.ChargerTestState
+import com.shabab.rubidium.data.real.connectivity.ChargerTestStateMachine
 import com.shabab.rubidium.ui.design.RubidiumTheme
+import com.shabab.rubidium.ui.design.components.InkButton
+import com.shabab.rubidium.ui.design.components.InkButtonVariant
 import com.shabab.rubidium.ui.design.components.Numeral
 import com.shabab.rubidium.ui.design.components.NumeralSize
 import com.shabab.rubidium.ui.design.components.Panel
@@ -55,9 +63,9 @@ private data class ChargerLiveSnapshot(
     val statusLabel: String = "Discharging",
     val currentMa: Int = 0,
     val voltageMv: Int = 0,
-    val levelPct: Int = 0,
-    val connectDetected: Boolean = false,
-    val disconnectDetected: Boolean = false
+    val levelPct: Int = 0
+    // W6.6 — connect/disconnect/current-window state lives in the pure
+    // ChargerTestStateMachine, not here (single source of truth).
 )
 
 private fun resolveChargerTypeLabel(plugged: Int): String = when {
@@ -117,10 +125,23 @@ fun TestLiveScope.ChargerTest() {
                     statusLabel = resolveBatteryStatusLabel(status),
                     currentMa = readBatteryCurrentMa(context),
                     voltageMv = voltage,
-                    levelPct = ((level * 100f) / scale).toInt(),
-                    connectDetected = plugged != 0,
-                    disconnectDetected = false
+                    levelPct = ((level * 100f) / scale).toInt()
                 )
+            }
+        )
+    }
+
+    // W6.6 — the plug/unplug/current state machine. If the phone is
+    // already plugged in when the test opens, that counts as the plug.
+    var machine by remember {
+        mutableStateOf(
+            if (snapshot.isConnected) {
+                ChargerTestStateMachine.reduce(
+                    ChargerTestState(),
+                    ChargerTestEvent.Plugged(snapshot.currentMa, SystemClock.uptimeMillis())
+                )
+            } else {
+                ChargerTestState()
             }
         )
     }
@@ -130,6 +151,11 @@ fun TestLiveScope.ChargerTest() {
             delay(1_000L)
             val currentMa = readBatteryCurrentMa(context)
             snapshot = snapshot.copy(currentMa = currentMa)
+            // W6.6 — 60 s unplug window tick.
+            machine = ChargerTestStateMachine.reduce(
+                machine,
+                ChargerTestEvent.Tick(SystemClock.uptimeMillis())
+            )
         }
     }
 
@@ -153,21 +179,30 @@ fun TestLiveScope.ChargerTest() {
                             )
                         }.getOrNull()
                         val plugged = sticky?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+                        machine = ChargerTestStateMachine.reduce(
+                            machine,
+                            ChargerTestEvent.Plugged(
+                                readBatteryCurrentMa(context),
+                                SystemClock.uptimeMillis()
+                            )
+                        )
                         snapshot = snapshot.copy(
                             isConnected = true,
                             chargerTypeLabel = if (plugged != 0) resolveChargerTypeLabel(plugged) else "AC",
                             statusLabel = "Charging",
-                            currentMa = readBatteryCurrentMa(context),
-                            connectDetected = true
+                            currentMa = readBatteryCurrentMa(context)
                         )
                     }
                     Intent.ACTION_POWER_DISCONNECTED -> {
+                        machine = ChargerTestStateMachine.reduce(
+                            machine,
+                            ChargerTestEvent.Unplugged(SystemClock.uptimeMillis())
+                        )
                         snapshot = snapshot.copy(
                             isConnected = false,
                             chargerTypeLabel = "Battery",
                             statusLabel = "Discharging",
-                            currentMa = readBatteryCurrentMa(context),
-                            disconnectDetected = true
+                            currentMa = readBatteryCurrentMa(context)
                         )
                     }
                     Intent.ACTION_BATTERY_CHANGED -> {
@@ -178,15 +213,29 @@ fun TestLiveScope.ChargerTest() {
                         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
                         val nowConnected = plugged != 0
                         val wasConnected = snapshot.isConnected
+                        // W6.6 — feed every transition through the machine
+                        // (it also tracks peak |current| while plugged in).
+                        machine = when {
+                            nowConnected -> ChargerTestStateMachine.reduce(
+                                machine,
+                                ChargerTestEvent.Plugged(
+                                    readBatteryCurrentMa(context),
+                                    SystemClock.uptimeMillis()
+                                )
+                            )
+                            wasConnected -> ChargerTestStateMachine.reduce(
+                                machine,
+                                ChargerTestEvent.Unplugged(SystemClock.uptimeMillis())
+                            )
+                            else -> machine
+                        }
                         snapshot = snapshot.copy(
                             isConnected = nowConnected,
                             chargerTypeLabel = resolveChargerTypeLabel(plugged),
                             statusLabel = resolveBatteryStatusLabel(status),
                             currentMa = readBatteryCurrentMa(context),
                             voltageMv = voltage,
-                            levelPct = ((level * 100f) / scale).toInt(),
-                            connectDetected = snapshot.connectDetected || nowConnected,
-                            disconnectDetected = snapshot.disconnectDetected || (wasConnected && !nowConnected)
+                            levelPct = ((level * 100f) / scale).toInt()
                         )
                     }
                 }
@@ -203,14 +252,15 @@ fun TestLiveScope.ChargerTest() {
         }
     }
 
-    LaunchedEffect(snapshot.connectDetected, snapshot.disconnectDetected) {
-        if (snapshot.connectDetected && snapshot.disconnectDetected) {
+    // W6.6 — Pass needs plug + peak |current| > 0 + unplug within 60 s.
+    LaunchedEffect(machine) {
+        if (machine.passes) {
             suggestPass(
-                note = "Charger connect & disconnect detected (${snapshot.chargerTypeLabel})",
+                note = "Charger connect & disconnect detected (${snapshot.chargerTypeLabel} · peak ${machine.peakCurrentMa} mA)",
                 measuredValues = mapOf(
                     "connectDetected" to "true",
                     "disconnectDetected" to "true",
-                    "lastCurrentMa" to snapshot.currentMa.toString()
+                    "peakCurrentMa" to machine.peakCurrentMa.toString()
                 )
             )
         }
@@ -229,7 +279,7 @@ fun TestLiveScope.ChargerTest() {
     ) {
         item(key = "charger_instruction") {
             SensorInstructionPanel(
-                instruction = "Plug in a charger (AC, USB, or wireless), confirm power detection, then unplug to verify both transitions.",
+                instruction = "Plug in a charger (AC, USB, or wireless), confirm power detection, then unplug within 60 seconds to verify both transitions.",
                 testTag = "charger_instruction_panel"
             )
         }
@@ -297,14 +347,28 @@ fun TestLiveScope.ChargerTest() {
                     SensorChecklistStep(
                         id = "connect",
                         label = "Power connected detected",
-                        detail = if (snapshot.connectDetected) "Detected (${snapshot.chargerTypeLabel})" else "Plug in an AC, USB, or wireless charger",
-                        confirmed = snapshot.connectDetected
+                        detail = when {
+                            machine.windowExpired -> "60 s window expired — plug the charger in again"
+                            machine.connectDetected -> "Detected (${snapshot.chargerTypeLabel})"
+                            else -> "Plug in an AC, USB, or wireless charger"
+                        },
+                        confirmed = machine.connectDetected
+                    ),
+                    SensorChecklistStep(
+                        id = "current",
+                        label = "Current flow above 0 mA",
+                        detail = if (machine.peakCurrentMa > 0) {
+                            "Peak ${machine.peakCurrentMa} mA while plugged in"
+                        } else {
+                            "Waiting for current above 0 mA while plugged in"
+                        },
+                        confirmed = machine.peakCurrentMa > 0
                     ),
                     SensorChecklistStep(
                         id = "disconnect",
                         label = "Power disconnected detected",
-                        detail = if (snapshot.disconnectDetected) "Unplug transition confirmed" else "Unplug the charger after connecting",
-                        confirmed = snapshot.disconnectDetected
+                        detail = if (machine.disconnectDetected) "Unplug transition confirmed" else "Unplug the charger within 60 s of connecting",
+                        confirmed = machine.disconnectDetected
                     )
                 ),
                 testTagPrefix = "charger"
@@ -328,8 +392,23 @@ private data class UsbLiveSnapshot(
     val configured: Boolean = false,
     val modeLabel: String = "Disconnected",
     val peripherals: List<UsbHostPeripheralUi> = emptyList(),
-    val changeDetected: Boolean = false
+    val changeDetected: Boolean = false,
+    // W6.5 — a USB function (MTP/PTP/MIDI/RNDIS/NCM/accessory) was
+    // read from the USB_STATE extras; stickySeen tracks whether a
+    // USB_STATE intent ever arrived (for the NotSupported path).
+    val hasFunction: Boolean = false,
+    val stickySeen: Boolean = false
 )
+
+private fun hasUsbFunction(intent: Intent?): Boolean {
+    if (intent == null) return false
+    return intent.getBooleanExtra("mtp", false) ||
+        intent.getBooleanExtra("ptp", false) ||
+        intent.getBooleanExtra("midi", false) ||
+        intent.getBooleanExtra("rndis", false) ||
+        intent.getBooleanExtra("ncm", false) ||
+        intent.getBooleanExtra("accessory", false)
+}
 
 private fun resolveUsbClassLabel(deviceClass: Int): String = when (deviceClass) {
     UsbConstants.USB_CLASS_AUDIO -> "Audio"
@@ -417,7 +496,9 @@ fun TestLiveScope.UsbTest() {
             configured = configured,
             modeLabel = parseUsbModeLabel(stickyUsb, peripherals.isNotEmpty()),
             peripherals = peripherals,
-            changeDetected = false
+            changeDetected = false,
+            hasFunction = hasUsbFunction(stickyUsb),
+            stickySeen = stickyUsb != null
         )
     }
 
@@ -448,7 +529,9 @@ fun TestLiveScope.UsbTest() {
                             configured = configured,
                             modeLabel = modeLabel,
                             peripherals = peripherals,
-                            changeDetected = usbState.changeDetected || delta
+                            changeDetected = usbState.changeDetected || delta,
+                            hasFunction = hasUsbFunction(intent),
+                            stickySeen = true
                         )
                     }
                     UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
@@ -494,10 +577,15 @@ fun TestLiveScope.UsbTest() {
         }
     }
 
-    LaunchedEffect(usbState.changeDetected) {
-        if (usbState.changeDetected) {
+    // W6.5 — Pass only on the prompt's criteria: (a) connected with a
+    // USB function read, or (b) a peripheral attached. A bare
+    // plug/unplug (or a charging-only connection) does not pass.
+    val usbPassReady = (usbState.connected && usbState.hasFunction) ||
+        usbState.peripherals.isNotEmpty()
+    LaunchedEffect(usbPassReady) {
+        if (usbPassReady) {
             suggestPass(
-                note = "USB state change detected (${usbState.modeLabel})",
+                note = "USB state confirmed (${usbState.modeLabel})",
                 measuredValues = mapOf(
                     "usbMode" to usbState.modeLabel,
                     "peripherals" to usbState.peripherals.size.toString()
@@ -641,17 +729,41 @@ fun TestLiveScope.UsbTest() {
                 steps = listOf(
                     SensorChecklistStep(
                         id = "state_change",
-                        label = "USB state or OTG change detected",
-                        detail = if (usbState.changeDetected) {
-                            "Detected (${usbState.modeLabel})"
+                        label = "USB function or OTG peripheral confirmed",
+                        detail = if (usbPassReady) {
+                            "Confirmed (${usbState.modeLabel})"
                         } else {
-                            "Plug/unplug USB cable or OTG adapter"
+                            "Plug in a USB cable (File transfer mode) or attach an OTG peripheral"
                         },
-                        confirmed = usbState.changeDetected
+                        confirmed = usbPassReady
                     )
                 ),
                 testTagPrefix = "usb"
             )
+        }
+
+        // W6.5 — NotSupported: no USB host feature and no USB_STATE
+        // ever received. The button disappears as soon as a USB_STATE
+        // broadcast arrives (the phone was plugged in after all).
+        // Plain computation, not remember: this runs in the LazyColumn
+        // content lambda (a LazyListScope, not a @Composable context),
+        // and hasSystemFeature is a cheap cached PackageManager query.
+        val hasUsbHost = context.packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST)
+        if (!hasUsbHost && !usbState.stickySeen) {
+            item(key = "usb_not_supported") {
+                InkButton(
+                    text = "Record Not supported",
+                    testTag = "usb_record_unsupported_btn",
+                    variant = InkButtonVariant.INK,
+                    onClick = {
+                        completeTest(
+                            TestStatus.NOT_SUPPORTED,
+                            "No USB host support and no USB state observed"
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 }

@@ -2,6 +2,7 @@ package com.shabab.rubidium.ui.lab.tests
 
 import android.hardware.Sensor
 import android.hardware.SensorManager
+import android.os.SystemClock
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -19,7 +20,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -34,9 +34,13 @@ import com.shabab.rubidium.ui.design.components.Panel
 import com.shabab.rubidium.ui.design.components.SegBar
 import com.shabab.rubidium.ui.design.lab.SpecRow
 import com.shabab.rubidium.ui.design.modifiers.rememberInstrumentHaptic
+import com.shabab.rubidium.ui.lab.tests.evaluators.BarometerEvaluator
+import com.shabab.rubidium.ui.lab.tests.evaluators.HumidityEvaluator
+import com.shabab.rubidium.ui.lab.tests.evaluators.LightEvaluator
+import com.shabab.rubidium.ui.lab.tests.evaluators.ProximityEvaluator
+import com.shabab.rubidium.ui.lab.tests.evaluators.TemperatureEvaluator
 import kotlinx.coroutines.delay
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.log10
 
 @Composable
@@ -74,9 +78,10 @@ fun TestLiveScope.ProximityTest(
 
     var distanceCm by remember { mutableFloatStateOf(0f) }
     var hasReading by remember { mutableStateOf(false) }
-    var nearObserved by remember { mutableStateOf(false) }
-    var farObserved by remember { mutableStateOf(false) }
     var effectiveMaxRange by remember { mutableFloatStateOf(5f) }
+
+    // W4.2 — thresholds in SensorTestConfig; the evaluator judges.
+    val evaluator = remember { ProximityEvaluator() }
 
     val sensor = rememberManagedSensor(
         sensorTypes = listOf(Sensor.TYPE_PROXIMITY),
@@ -87,21 +92,24 @@ fun TestLiveScope.ProximityTest(
         hasReading = true
         val maxRange = (event.sensor?.maximumRange ?: effectiveMaxRange).let { if (it > 0f) it else 5f }
         effectiveMaxRange = maxRange
-        val nearThreshold = minOf(maxRange * 0.49f, 2.5f).coerceAtLeast(0.1f)
-        val farThreshold = maxOf(maxRange * 0.8f, nearThreshold + 0.5f)
-        if (!nearObserved && cm <= nearThreshold) {
-            nearObserved = true
-            triggerHaptic(false)
-        }
-        if (!farObserved && cm >= farThreshold) {
-            farObserved = true
-            triggerHaptic(false)
-        }
+        evaluator.maxRangeCm = maxRange
+        evaluator.onEvent(event.values, event.timestamp)
     }
 
     LaunchedEffect(sensor) {
         val mr = sensor?.maximumRange ?: 0f
-        if (mr > 0f) effectiveMaxRange = mr
+        if (mr > 0f) {
+            effectiveMaxRange = mr
+            evaluator.maxRangeCm = mr
+        }
+    }
+
+    // 20 s timeout heartbeat for the evaluator.
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(250L)
+            evaluator.tick(SystemClock.elapsedRealtimeNanos())
+        }
     }
 
     val isSupported = sensorPresentOverride ?: (sensor != null)
@@ -110,19 +118,16 @@ fun TestLiveScope.ProximityTest(
         return
     }
 
-    val nearThreshold = minOf(effectiveMaxRange * 0.49f, 2.5f).coerceAtLeast(0.1f)
-    val isCurrentlyNear = hasReading && distanceCm <= nearThreshold
-    val allDone = nearObserved && farObserved
+    val eval = evaluator.snapshot()
+    val isCurrentlyNear = hasReading && distanceCm < effectiveMaxRange
+    val allDone = eval.passed
 
     LaunchedEffect(allDone) {
         if (allDone) {
             triggerHaptic(true)
             suggestPass(
-                note = "Both near and far proximity states confirmed",
-                measuredValues = mapOf(
-                    "maxRange" to String.format(Locale.US, "%.1f cm", effectiveMaxRange),
-                    "latest" to String.format(Locale.US, "%.1f cm", distanceCm)
-                )
+                note = eval.note,
+                measuredValues = eval.measuredValues
             )
         }
     }
@@ -133,20 +138,14 @@ fun TestLiveScope.ProximityTest(
         label = "prox_test_led_scale"
     )
 
-    val steps = listOf(
+    val steps = eval.phases.map { phase ->
         SensorChecklistStep(
-            id = "near",
-            label = "Cover top of screen (Near)",
-            detail = String.format(Locale.US, "≤ %.1f cm reading detected", nearThreshold),
-            confirmed = nearObserved
-        ),
-        SensorChecklistStep(
-            id = "far",
-            label = "Uncover top of screen (Far)",
-            detail = String.format(Locale.US, "≥ %.1f cm reading detected", effectiveMaxRange * 0.8f),
-            confirmed = farObserved
+            id = phase.id,
+            label = phase.label,
+            detail = phase.detail,
+            confirmed = phase.confirmed
         )
-    )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -160,7 +159,11 @@ fun TestLiveScope.ProximityTest(
     ) {
         item(key = "prox_instruction") {
             SensorInstructionPanel(
-                instruction = "Cover the top of the screen with your hand, then uncover it."
+                instruction = if (eval.timedOut) {
+                    "Timed out — ${eval.failReason}. Cover and uncover the top of the screen, or tap Fail."
+                } else {
+                    "Cover the top of the screen with your hand, then uncover it."
+                }
             )
         }
 
@@ -233,9 +236,10 @@ fun TestLiveScope.LightSensorTest(
     val triggerHaptic = rememberInstrumentHaptic()
 
     var currentLux by remember { mutableFloatStateOf(0f) }
-    var minLuxSeen by remember { mutableFloatStateOf(Float.POSITIVE_INFINITY) }
-    var maxLuxSeen by remember { mutableFloatStateOf(0f) }
     var hasReading by remember { mutableStateOf(false) }
+
+    // W4.2 — thresholds in SensorTestConfig; the evaluator judges.
+    val evaluator = remember { LightEvaluator() }
 
     val sensor = rememberManagedSensor(
         sensorTypes = listOf(Sensor.TYPE_LIGHT),
@@ -244,8 +248,7 @@ fun TestLiveScope.LightSensorTest(
         val lx = event.values.getOrElse(0) { 0f }.coerceAtLeast(0f)
         currentLux = lx
         hasReading = true
-        if (lx < minLuxSeen) minLuxSeen = lx
-        if (lx > maxLuxSeen) maxLuxSeen = lx
+        evaluator.onEvent(event.values, event.timestamp)
     }
 
     val isSupported = sensorPresentOverride ?: (sensor != null)
@@ -254,20 +257,15 @@ fun TestLiveScope.LightSensorTest(
         return
     }
 
-    val coveredConfirmed = hasReading && minLuxSeen <= 5f
-    val brightThreshold = maxOf(if (minLuxSeen.isFinite()) minLuxSeen * 5f else 15f, 15f)
-    val riseConfirmed = coveredConfirmed && maxLuxSeen >= brightThreshold
-    val allDone = coveredConfirmed && riseConfirmed
+    val eval = evaluator.snapshot()
+    val allDone = eval.passed
 
     LaunchedEffect(allDone) {
         if (allDone) {
             triggerHaptic(true)
             suggestPass(
-                note = String.format(Locale.US, "Illuminance swept %.0f to %.0f lx", minLuxSeen, maxLuxSeen),
-                measuredValues = mapOf(
-                    "minLux" to String.format(Locale.US, "%.0f lx", minLuxSeen),
-                    "maxLux" to String.format(Locale.US, "%.0f lx", maxLuxSeen)
-                )
+                note = eval.note,
+                measuredValues = eval.measuredValues
             )
         }
     }
@@ -278,28 +276,14 @@ fun TestLiveScope.LightSensorTest(
         0f
     }
 
-    val steps = listOf(
+    val steps = eval.phases.map { phase ->
         SensorChecklistStep(
-            id = "cover",
-            label = "Cover sensor (near zero)",
-            detail = if (minLuxSeen.isFinite()) {
-                String.format(Locale.US, "Lowest observed: %.1f lx (need ≤ 5 lx)", minLuxSeen)
-            } else {
-                "Waiting for dark reading ≤ 5 lx"
-            },
-            confirmed = coveredConfirmed
-        ),
-        SensorChecklistStep(
-            id = "bright",
-            label = "Point at a light (≥ 5× rise)",
-            detail = if (hasReading) {
-                String.format(Locale.US, "Peak observed: %.0f lx (target ≥ %.0f lx)", maxLuxSeen, brightThreshold)
-            } else {
-                "Waiting for bright reading"
-            },
-            confirmed = riseConfirmed
+            id = phase.id,
+            label = phase.label,
+            detail = phase.detail,
+            confirmed = phase.confirmed
         )
-    )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -364,9 +348,9 @@ fun TestLiveScope.BarometerTest(
 
     var currentHpa by remember { mutableFloatStateOf(0f) }
     var hasReading by remember { mutableStateOf(false) }
-    var anchorHpa by remember { mutableStateOf<Float?>(null) }
-    var steadyElapsedMs by remember { mutableLongStateOf(0L) }
-    var steadyConfirmed by remember { mutableStateOf(false) }
+
+    // W4.2 — thresholds in SensorTestConfig; the evaluator judges.
+    val evaluator = remember { BarometerEvaluator() }
 
     val sensor = rememberManagedSensor(
         sensorTypes = listOf(Sensor.TYPE_PRESSURE),
@@ -375,16 +359,7 @@ fun TestLiveScope.BarometerTest(
         val hpa = event.values.getOrElse(0) { 0f }
         currentHpa = hpa
         hasReading = true
-        if (hpa in 300f..1100f) {
-            val anchor = anchorHpa
-            if (anchor == null || abs(hpa - anchor) > 1.0f) {
-                anchorHpa = hpa
-                steadyElapsedMs = 0L
-            }
-        } else {
-            anchorHpa = null
-            steadyElapsedMs = 0L
-        }
+        evaluator.onEvent(event.values, event.timestamp)
     }
 
     val isSupported = sensorPresentOverride ?: (sensor != null)
@@ -393,19 +368,10 @@ fun TestLiveScope.BarometerTest(
         return
     }
 
-    val rangeValid = hasReading && currentHpa in 300f..1100f
-    LaunchedEffect(rangeValid, anchorHpa, steadyConfirmed) {
-        if (rangeValid && anchorHpa != null && !steadyConfirmed) {
-            while (steadyElapsedMs < 5_000L) {
-                delay(250L)
-                steadyElapsedMs = (steadyElapsedMs + 250L).coerceAtMost(5_000L)
-            }
-            steadyConfirmed = true
-            triggerHaptic(true)
-        }
-    }
+    val eval = evaluator.snapshot()
+    val rangeValid = eval.phases[0].confirmed
 
-    val allDone = rangeValid && steadyConfirmed
+    val allDone = eval.passed
     val estimatedAltitudeM = if (rangeValid) {
         SensorManager.getAltitude(SensorManager.PRESSURE_STANDARD_ATMOSPHERE, currentHpa)
     } else {
@@ -416,28 +382,21 @@ fun TestLiveScope.BarometerTest(
         if (allDone) {
             suggestPass(
                 note = String.format(Locale.US, "Steady %.2f hPa (est. altitude %.0f m)", currentHpa, estimatedAltitudeM),
-                measuredValues = mapOf(
-                    "pressure" to String.format(Locale.US, "%.2f hPa", currentHpa),
+                measuredValues = eval.measuredValues + mapOf(
                     "altitude" to String.format(Locale.US, "%.0f m", estimatedAltitudeM)
                 )
             )
         }
     }
 
-    val steps = listOf(
+    val steps = eval.phases.map { phase ->
         SensorChecklistStep(
-            id = "range",
-            label = "Pressure within 300–1100 hPa",
-            detail = if (hasReading) String.format(Locale.US, "Live %.2f hPa", currentHpa) else "Waiting for barometer samples…",
-            confirmed = rangeValid
-        ),
-        SensorChecklistStep(
-            id = "steady",
-            label = "Steady within ±1 hPa for 5s",
-            detail = String.format(Locale.US, "%.1f / 5.0 s stability check", steadyElapsedMs / 1_000f),
-            confirmed = steadyConfirmed
+            id = phase.id,
+            label = phase.label,
+            detail = phase.detail,
+            confirmed = phase.confirmed
         )
-    )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -466,7 +425,7 @@ fun TestLiveScope.BarometerTest(
                 )
                 Spacer(Modifier.height(spacing.md))
                 SegBar(
-                    progress = (steadyElapsedMs / 5_000f).coerceIn(0f, 1f),
+                    progress = evaluator.steadyProgress,
                     hue = if (allDone) colors.cleanHue else colors.hardwareHue,
                     height = sizes.segBarHeight
                 )
@@ -505,9 +464,11 @@ fun TestLiveScope.AmbientTemperatureTest(
     val triggerHaptic = rememberInstrumentHaptic()
 
     var currentTempC by remember { mutableFloatStateOf(0f) }
-    var minTempSeen by remember { mutableFloatStateOf(Float.POSITIVE_INFINITY) }
-    var maxTempSeen by remember { mutableFloatStateOf(Float.NEGATIVE_INFINITY) }
     var hasReading by remember { mutableStateOf(false) }
+
+    // W4.2 — thresholds in SensorTestConfig; the evaluator judges.
+    // Pass = plausible reading; implausible values are Not supported, never Fail.
+    val evaluator = remember { TemperatureEvaluator() }
 
     val sensor = rememberManagedSensor(
         sensorTypes = listOf(Sensor.TYPE_AMBIENT_TEMPERATURE),
@@ -516,8 +477,7 @@ fun TestLiveScope.AmbientTemperatureTest(
         val c = event.values.getOrElse(0) { 0f }
         currentTempC = c
         hasReading = true
-        if (c < minTempSeen) minTempSeen = c
-        if (c > maxTempSeen) maxTempSeen = c
+        evaluator.onEvent(event.values, event.timestamp)
     }
 
     val isSupported = sensorPresentOverride ?: (sensor != null)
@@ -529,24 +489,21 @@ fun TestLiveScope.AmbientTemperatureTest(
         return
     }
 
-    val rangeValid = hasReading && currentTempC in -40f..85f
-    val deltaC = if (hasReading && minTempSeen.isFinite() && maxTempSeen.isFinite()) {
-        (maxTempSeen - minTempSeen).coerceAtLeast(0f)
-    } else {
-        0f
+    val eval = evaluator.snapshot()
+    val deltaC = evaluator.delta
+    val allDone = eval.passed
+
+    // Implausible values from a present sensor: Not supported, never Fail.
+    LaunchedEffect(eval.implausible) {
+        if (eval.implausible) markHardwareUnsupported(true)
     }
-    val changeConfirmed = rangeValid && deltaC >= 0.4f
-    val allDone = rangeValid && changeConfirmed
 
     LaunchedEffect(allDone) {
         if (allDone) {
             triggerHaptic(true)
             suggestPass(
-                note = String.format(Locale.US, "Live %.1f °C (delta %.1f °C)", currentTempC, deltaC),
-                measuredValues = mapOf(
-                    "temperatureC" to String.format(Locale.US, "%.1f °C", currentTempC),
-                    "deltaC" to String.format(Locale.US, "%.1f °C", deltaC)
-                )
+                note = eval.note,
+                measuredValues = eval.measuredValues
             )
         }
     }
@@ -557,20 +514,14 @@ fun TestLiveScope.AmbientTemperatureTest(
         0f
     }
 
-    val steps = listOf(
+    val steps = eval.phases.map { phase ->
         SensorChecklistStep(
-            id = "range",
-            label = "Plausible range (-40 to 85 °C)",
-            detail = if (hasReading) String.format(Locale.US, "Live %.1f °C", currentTempC) else "Waiting for temperature readings…",
-            confirmed = rangeValid
-        ),
-        SensorChecklistStep(
-            id = "change",
-            label = "Changes when warmed or breathed on",
-            detail = String.format(Locale.US, "Observed shift: %.2f °C (need ≥ 0.40 °C)", deltaC),
-            confirmed = changeConfirmed
+            id = phase.id,
+            label = phase.label,
+            detail = phase.detail,
+            confirmed = phase.confirmed
         )
-    )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -584,7 +535,11 @@ fun TestLiveScope.AmbientTemperatureTest(
     ) {
         item(key = "temp_instruction") {
             SensorInstructionPanel(
-                instruction = "Hold the phone or breathe gently near its vent so the ambient temperature sensor warms slightly."
+                instruction = if (eval.implausible) {
+                    "Readings implausible (${String.format(Locale.US, "%.1f °C", currentTempC)}) — this sensor is marked Not supported, not Failed."
+                } else {
+                    "Hold the phone or breathe gently near its vent so the ambient temperature sensor warms slightly."
+                }
             )
         }
 
@@ -638,9 +593,11 @@ fun TestLiveScope.RelativeHumidityTest(
     val triggerHaptic = rememberInstrumentHaptic()
 
     var currentRh by remember { mutableFloatStateOf(0f) }
-    var minRhSeen by remember { mutableFloatStateOf(Float.POSITIVE_INFINITY) }
-    var maxRhSeen by remember { mutableFloatStateOf(Float.NEGATIVE_INFINITY) }
     var hasReading by remember { mutableStateOf(false) }
+
+    // W4.2 — thresholds in SensorTestConfig; the evaluator judges.
+    // Pass = plausible reading; implausible values are Not supported, never Fail.
+    val evaluator = remember { HumidityEvaluator() }
 
     val sensor = rememberManagedSensor(
         sensorTypes = listOf(Sensor.TYPE_RELATIVE_HUMIDITY),
@@ -649,8 +606,7 @@ fun TestLiveScope.RelativeHumidityTest(
         val rh = event.values.getOrElse(0) { 0f }
         currentRh = rh
         hasReading = true
-        if (rh < minRhSeen) minRhSeen = rh
-        if (rh > maxRhSeen) maxRhSeen = rh
+        evaluator.onEvent(event.values, event.timestamp)
     }
 
     val isSupported = sensorPresentOverride ?: (sensor != null)
@@ -662,44 +618,35 @@ fun TestLiveScope.RelativeHumidityTest(
         return
     }
 
-    val rangeValid = hasReading && currentRh in 0f..100f
-    val deltaRh = if (hasReading && minRhSeen.isFinite() && maxRhSeen.isFinite()) {
-        (maxRhSeen - minRhSeen).coerceAtLeast(0f)
-    } else {
-        0f
+    val eval = evaluator.snapshot()
+    val deltaRh = evaluator.delta
+    val allDone = eval.passed
+
+    // Implausible values from a present sensor: Not supported, never Fail.
+    LaunchedEffect(eval.implausible) {
+        if (eval.implausible) markHardwareUnsupported(true)
     }
-    val changeConfirmed = rangeValid && deltaRh >= 1.5f
-    val allDone = rangeValid && changeConfirmed
 
     LaunchedEffect(allDone) {
         if (allDone) {
             triggerHaptic(true)
             suggestPass(
-                note = String.format(Locale.US, "Live %.1f%% RH (delta %.1f%%)", currentRh, deltaRh),
-                measuredValues = mapOf(
-                    "humidityPct" to String.format(Locale.US, "%.1f%%", currentRh),
-                    "deltaPct" to String.format(Locale.US, "%.1f%%", deltaRh)
-                )
+                note = eval.note,
+                measuredValues = eval.measuredValues
             )
         }
     }
 
     val barProgress = if (hasReading) (currentRh / 100f).coerceIn(0.02f, 1f) else 0f
 
-    val steps = listOf(
+    val steps = eval.phases.map { phase ->
         SensorChecklistStep(
-            id = "range",
-            label = "Plausible range (0 to 100%)",
-            detail = if (hasReading) String.format(Locale.US, "Live %.1f%%", currentRh) else "Waiting for humidity readings…",
-            confirmed = rangeValid
-        ),
-        SensorChecklistStep(
-            id = "change",
-            label = "Changes when breathed on",
-            detail = String.format(Locale.US, "Observed shift: %.1f%% (need ≥ 1.5%%)", deltaRh),
-            confirmed = changeConfirmed
+            id = phase.id,
+            label = phase.label,
+            detail = phase.detail,
+            confirmed = phase.confirmed
         )
-    )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -713,7 +660,11 @@ fun TestLiveScope.RelativeHumidityTest(
     ) {
         item(key = "hum_instruction") {
             SensorInstructionPanel(
-                instruction = "Breathe gently near the phone so relative humidity rises above the baseline."
+                instruction = if (eval.implausible) {
+                    "Readings implausible (${String.format(Locale.US, "%.1f%%", currentRh)}) — this sensor is marked Not supported, not Failed."
+                } else {
+                    "Breathe gently near the phone so relative humidity rises above the baseline."
+                }
             )
         }
 

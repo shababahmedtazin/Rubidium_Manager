@@ -7,16 +7,37 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
-import android.graphics.pdf.PdfDocument
+import android.os.Build
 import androidx.core.content.FileProvider
+import com.shabab.rubidium.BuildConfig
 import com.shabab.rubidium.data.model.ConditionExportFormat
 import com.shabab.rubidium.data.model.ConditionReportSnapshot
+import com.shabab.rubidium.data.real.report.PdfWriter
+import com.shabab.rubidium.data.real.report.ReportHeader
+import com.shabab.rubidium.data.real.report.ReportModel
+import com.shabab.rubidium.data.real.report.ReportRow
+import com.shabab.rubidium.data.real.report.ReportSection
+import com.shabab.rubidium.ui.usedcheck.ReportExport
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
+/**
+ * W10.4 — Condition report PDF now goes through the W10.1
+ * [PdfWriter] (multi-page, measured layout) instead of the old
+ * single-page canvas writer; the designed summary card survives as
+ * the IMAGE export (Bitmap render of [drawReportPage]) — exactly
+ * what the W10.4 spec wants. The Buyer's report functions delegate
+ * to [ReportExport] (one buyer implementation, no duplication).
+ *
+ * IMEI is excluded from the Condition report unless opted in; the
+ * Buyer's report masks it (`•••• •••• •••• 123`) unless opted in.
+ * Both PDFs carry the disclaimer "Estimates; not a guarantee".
+ */
 object ConditionReportExporter {
 
-    fun saveConditionReport(
+    suspend fun saveConditionReport(
         context: Context,
         snapshot: ConditionReportSnapshot,
         directory: File = File(context.filesDir, "reports")
@@ -25,8 +46,14 @@ object ConditionReportExporter {
         val ext = snapshot.exportFormat.extension
         val file = File(directory, "rubidium_condition_${snapshot.generatedDateLabel}.$ext")
         when (snapshot.exportFormat) {
-            ConditionExportFormat.PDF -> writePdf(file, snapshot)
-            ConditionExportFormat.IMAGE -> writePng(file, snapshot)
+            ConditionExportFormat.PDF -> withContext(Dispatchers.IO) {
+                FileOutputStream(file).use { out ->
+                    PdfWriter.write(buildConditionReportModel(snapshot), out)
+                }
+            }
+            ConditionExportFormat.IMAGE -> withContext(Dispatchers.IO) {
+                writePng(file, snapshot)
+            }
         }
         file
     }
@@ -40,7 +67,7 @@ object ConditionReportExporter {
         }
     }
 
-    fun shareConditionReport(
+    suspend fun shareConditionReport(
         context: Context,
         snapshot: ConditionReportSnapshot
     ): Result<File> = runCatching {
@@ -103,7 +130,7 @@ object ConditionReportExporter {
         } else {
             appendLine("IMEI: Excluded by default")
         }
-        appendLine("Battery: ${ov.batteryHealthPercent}% health · ${ov.batteryCycles} cycles")
+        appendLine("Battery: ${batteryText(snapshot)}")
         appendLine("Diagnostics: ${ov.testsPassedCount} passed, ${ov.testsFailedCount} failed / ${ov.testsTotalCount}")
         appendLine("Spec check: ${ov.specVerdictLabel}")
         snapshot.result.resaleEstimate?.let { est ->
@@ -111,69 +138,121 @@ object ConditionReportExporter {
                 "Resale estimate: ${est.currency.symbol}${est.minAmount} – ${est.currency.symbol}${est.maxAmount} (${est.currency.code}) · Estimate, not a quote"
             )
         }
+        appendLine("Estimates; not a guarantee.")
     }.trimEnd()
 
-    private fun writePdf(target: File, snapshot: ConditionReportSnapshot) {
-        val document = PdfDocument()
-        try {
-            val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
-            val page = document.startPage(pageInfo)
-            drawReportPage(page.canvas, 595f, 842f, snapshot)
-            document.finishPage(page)
-            FileOutputStream(target).use { out ->
-                document.writeTo(out)
-            }
-        } catch (e: IllegalStateException) {
-            if (e.message?.contains("closed", ignoreCase = true) == true) {
-                writeFallbackPdf(target, snapshot)
-            } else {
-                throw e
-            }
-        } finally {
-            runCatching { document.close() }
+    /** Null-safe battery line for the text summary and the PDF rows. */
+    fun batteryText(snapshot: ConditionReportSnapshot): String {
+        val ov = snapshot.overview
+        return if (ov.batteryHealthPercent != null) {
+            "${ov.batteryHealthPercent}% health · ${ov.batteryCycles?.let { "$it cycles" } ?: "cycles unknown"}"
+        } else {
+            "health unknown — needs a charge test"
         }
     }
 
-    private fun writeFallbackPdf(target: File, snapshot: ConditionReportSnapshot) {
-        val lines = buildPlainTextSummary(snapshot).lines().take(24)
-        val streamBody = buildString {
-            appendLine("BT")
-            appendLine("/F1 11 Tf")
-            appendLine("40 790 Td")
-            appendLine("16 TL")
-            lines.forEachIndexed { idx, line ->
-                val escaped = line
-                    .replace("\\", "\\\\")
-                    .replace("(", "\\(")
-                    .replace(")", "\\)")
-                    .replace(Regex("[^\\x20-\\x7E]"), " ")
-                if (idx == 0) appendLine("($escaped) Tj")
-                else appendLine("T* ($escaped) Tj")
-            }
-            appendLine("ET")
-        }
-        val objects = listOf(
-            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
-            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
-            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
-            "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
-            "5 0 obj\n<< /Length ${streamBody.toByteArray(Charsets.US_ASCII).size} >>\nstream\n$streamBody\nendstream\nendobj\n"
+    /** The condition report as a W10.1 ReportModel — pure, no I/O. */
+    fun buildConditionReportModel(snapshot: ConditionReportSnapshot): ReportModel {
+        val ov = snapshot.overview
+        val header = ReportHeader(
+            appVersion = BuildConfig.VERSION_NAME,
+            generatedAt = snapshot.generatedDateLabel,
+            deviceMarketingName = ov.marketingName,
+            model = ov.modelCode,
+            androidRelease = ov.osVersion,
+            apiLevel = Build.VERSION.SDK_INT,
+            securityPatch = Build.VERSION.SECURITY_PATCH.orEmpty().ifBlank { "Unknown" }
         )
-        val out = StringBuilder("%PDF-1.4\n")
-        val offsets = mutableListOf<Int>()
-        objects.forEach { obj ->
-            offsets += out.length
-            out.append(obj)
-        }
-        val xrefPos = out.length
-        out.append("xref\n0 ${objects.size + 1}\n")
-        out.append("0000000000 65535 f \n")
-        offsets.forEach { off ->
-            out.append(String.format(java.util.Locale.US, "%010d 00000 n \n", off))
-        }
-        out.append("trailer\n<< /Size ${objects.size + 1} /Root 1 0 R >>\n")
-        out.append("startxref\n$xrefPos\n%%EOF\n")
-        target.writeBytes(out.toString().toByteArray(Charsets.US_ASCII))
+        val estimateText = snapshot.result.resaleEstimate?.let { est ->
+            "${est.currency.symbol}${est.minAmount} – ${est.currency.symbol}${est.maxAmount} " +
+                "(${est.currency.code}) · ${est.ageYearsLabel} · Estimate, not a quote"
+        } ?: "No estimate — no original price entered"
+        val sections = listOf(
+            ReportSection(
+                moduleId = "verdict",
+                title = "Condition grade",
+                group = "Verdict",
+                summary = snapshot.result.grade.summary,
+                rows = listOf(
+                    ReportRow("Grade", "${snapshot.result.grade.label} — ${snapshot.result.grade.summary}"),
+                    ReportRow("Score", "${snapshot.result.score}/100"),
+                    ReportRow("Resale estimate", estimateText)
+                )
+            ),
+            ReportSection(
+                moduleId = "device",
+                title = "Device",
+                group = "Device",
+                summary = "${ov.marketingName} (${ov.modelCode})",
+                rows = listOf(
+                    ReportRow("Operating system", ov.osVersion),
+                    ReportRow("Memory / Storage", "${ov.ramSummary} · ${ov.storageSummary}"),
+                    ReportRow(
+                        "IMEI",
+                        if (snapshot.includeImei) ov.rawImeiForOptIn else "Excluded (privacy default)"
+                    ),
+                    ReportRow("Battery health", batteryText(snapshot)),
+                    ReportRow(
+                        "Diagnostics",
+                        "${ov.testsPassedCount} passed, ${ov.testsFailedCount} failed / ${ov.testsTotalCount}"
+                    ),
+                    ReportRow("Spec check", ov.specVerdictLabel)
+                )
+            ),
+            ReportSection(
+                moduleId = "answers",
+                title = "Condition answers",
+                group = "Answers",
+                summary = "",
+                rows = listOf(
+                    ReportRow("Screen / Body", "${snapshot.questions.screen.label} / ${snapshot.questions.body.label}"),
+                    ReportRow(
+                        "Back glass / Buttons",
+                        "${snapshot.questions.backGlass.label} / " +
+                            if (snapshot.questions.buttonsAllWorking) "All working" else "Issues reported"
+                    ),
+                    ReportRow(
+                        "Accessories",
+                        listOfNotNull(
+                            if (snapshot.questions.hasBox) "Box" else null,
+                            if (snapshot.questions.hasCharger) "Charger" else null
+                        ).ifEmpty { listOf("None") }.joinToString(", ")
+                    ),
+                    ReportRow("Warranty left", "${snapshot.questions.warrantyMonthsLeft} months")
+                )
+            ),
+            ReportSection(
+                moduleId = "factors",
+                title = "Grade factors",
+                group = "Factors",
+                summary = "",
+                rows = snapshot.result.loweringReasons.mapIndexed { idx, reason ->
+                    ReportRow("Factor ${idx + 1}", reason)
+                },
+                emptyNote = "No lowering factors."
+            ),
+            ReportSection(
+                moduleId = "disclaimer",
+                title = "Disclaimer",
+                group = "Disclaimer",
+                summary = "",
+                rows = listOf(
+                    ReportRow(
+                        "Disclaimer",
+                        "Estimates; not a guarantee. Battery health, condition grades " +
+                            "and resale ranges are estimates based on on-device checks — " +
+                            "not a quote and not a guarantee of the phone's condition or history."
+                    )
+                )
+            )
+        )
+        return ReportModel(
+            header = header,
+            sections = sections,
+            includeSensitive = snapshot.includeImei,
+            sensitiveExcludedCount = 0,
+            title = "Rubidium Condition Report"
+        )
     }
 
     private fun writePng(target: File, snapshot: ConditionReportSnapshot) {
@@ -257,7 +336,7 @@ object ConditionReportExporter {
         drawLineItem("Operating system", ov.osVersion)
         drawLineItem("Memory / Storage", "${ov.ramSummary} · ${ov.storageSummary}")
         drawLineItem("IMEI", if (snapshot.includeImei) ov.rawImeiForOptIn else "Excluded (privacy default)")
-        drawLineItem("Battery health", "${ov.batteryHealthPercent}% · ${ov.batteryCycles} cycles")
+        drawLineItem("Battery health", batteryText(snapshot))
         drawLineItem("Diagnostics", "${ov.testsPassedCount} passed, ${ov.testsFailedCount} failed / ${ov.testsTotalCount}")
         drawLineItem("Spec check", ov.specVerdictLabel)
         drawLineItem("Screen / Body", "${snapshot.questions.screen.label} / ${snapshot.questions.body.label}")
@@ -282,22 +361,28 @@ object ConditionReportExporter {
         }
     }
 
-    fun saveBuyerReport(
+    // ---- Buyer's report: delegates to the single implementation in ReportExport ----
+
+    suspend fun saveBuyerReport(
         context: Context,
         document: com.shabab.rubidium.data.model.BuyerReportDocument,
         directory: File = File(context.filesDir, "reports")
     ): Result<File> = runCatching {
         if (!directory.exists()) directory.mkdirs()
-        val ext = document.format.extension
-        val file = File(directory, "rubidium_buyer_check_${document.generatedDateLabel}.$ext")
         when (document.format) {
-            ConditionExportFormat.PDF -> writeBuyerPdf(file, document)
-            ConditionExportFormat.IMAGE -> writeBuyerPng(file, document)
+            ConditionExportFormat.PDF ->
+                ReportExport.saveBuyerReportPdf(context, document, directory).getOrThrow()
+            ConditionExportFormat.IMAGE -> {
+                val file = File(directory, "rubidium_buyer_check_${document.generatedDateLabel}.png")
+                withContext(Dispatchers.IO) {
+                    ReportExport.writeBuyerImage(file, document)
+                }
+                file
+            }
         }
-        file
     }
 
-    fun shareBuyerReport(
+    suspend fun shareBuyerReport(
         context: Context,
         document: com.shabab.rubidium.data.model.BuyerReportDocument
     ): Result<File> = runCatching {
@@ -323,218 +408,6 @@ object ConditionReportExporter {
         file
     }
 
-    fun buildBuyerPlainTextSummary(document: com.shabab.rubidium.data.model.BuyerReportDocument): String = buildString {
-        val v = document.verdict
-        appendLine("Rubidium Used Phone Buyer's Report · ${document.generatedDateLabel}")
-        appendLine("Grade: ${v.grade.label} — ${v.grade.headline}")
-        appendLine("Device: ${document.marketingName} (${document.modelCode})")
-        appendLine("OS: ${document.osVersion} · ${document.memorySummary} / ${document.storageSummary}")
-        if (document.includeImei) {
-            appendLine("IMEI: ${document.rawImeiForOptIn.ifBlank { document.maskedImei }}")
-        } else {
-            appendLine("IMEI: ${document.maskedImei} (masked)")
-        }
-        appendLine("Battery verdict: ${v.batteryVerdict.healthPercent}% (${v.batteryVerdict.cycles} cycles) · ${v.batteryVerdict.tier.pillLabel}")
-        appendLine("Spec check: ${v.specVerdictLabel}")
-        appendLine("Checks: ${v.passCount} passed · ${v.failCount} failed · ${v.skipCount} skipped · ${v.untestedCount} pending")
-        if (v.dealBreakers.isNotEmpty()) {
-            appendLine("Deal-breakers:")
-            v.dealBreakers.forEach { appendLine("  - $it") }
-        }
-        if (v.negotiationPoints.isNotEmpty()) {
-            appendLine("Negotiation points:")
-            v.negotiationPoints.forEach { appendLine("  - $it") }
-        }
-        document.stepSummaries.forEach { step ->
-            appendLine("${step.stepTitle}: ${step.statusLabel} (${step.detail})")
-        }
-        if (document.notes.isNotBlank()) {
-            appendLine("Notes: ${document.notes}")
-        }
-        if (document.attachedPhotoUris.isNotEmpty()) {
-            appendLine("Attached photos: ${document.attachedPhotoUris.size} item(s)")
-            document.attachedPhotoUris.forEach { uri ->
-                appendLine("  * $uri")
-            }
-        }
-    }.trimEnd()
-
-    private fun writeBuyerPdf(target: File, document: com.shabab.rubidium.data.model.BuyerReportDocument) {
-        val pdfDoc = PdfDocument()
-        try {
-            val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
-            val page = pdfDoc.startPage(pageInfo)
-            drawBuyerReportPage(page.canvas, 595f, 842f, document)
-            pdfDoc.finishPage(page)
-            FileOutputStream(target).use { out ->
-                pdfDoc.writeTo(out)
-            }
-        } catch (e: IllegalStateException) {
-            if (e.message?.contains("closed", ignoreCase = true) == true) {
-                writeBuyerFallbackPdf(target, document)
-            } else {
-                throw e
-            }
-        } finally {
-            runCatching { pdfDoc.close() }
-        }
-    }
-
-    private fun writeBuyerFallbackPdf(target: File, document: com.shabab.rubidium.data.model.BuyerReportDocument) {
-        val lines = buildBuyerPlainTextSummary(document).lines().take(34)
-        val streamBody = buildString {
-            appendLine("BT")
-            appendLine("/F1 10 Tf")
-            appendLine("36 800 Td")
-            appendLine("14 TL")
-            lines.forEachIndexed { idx, line ->
-                val escaped = line
-                    .replace("\\", "\\\\")
-                    .replace("(", "\\(")
-                    .replace(")", "\\)")
-                    .replace(Regex("[^\\x20-\\x7E]"), " ")
-                if (idx == 0) appendLine("($escaped) Tj")
-                else appendLine("T* ($escaped) Tj")
-            }
-            appendLine("ET")
-        }
-        val objects = listOf(
-            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
-            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
-            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
-            "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
-            "5 0 obj\n<< /Length ${streamBody.toByteArray(Charsets.US_ASCII).size} >>\nstream\n$streamBody\nendstream\nendobj\n"
-        )
-        val out = StringBuilder("%PDF-1.4\n")
-        val offsets = mutableListOf<Int>()
-        objects.forEach { obj ->
-            offsets += out.length
-            out.append(obj)
-        }
-        val xrefPos = out.length
-        out.append("xref\n0 ${objects.size + 1}\n")
-        out.append("0000000000 65535 f \n")
-        offsets.forEach { off ->
-            out.append(String.format(java.util.Locale.US, "%010d 00000 n \n", off))
-        }
-        out.append("trailer\n<< /Size ${objects.size + 1} /Root 1 0 R >>\n")
-        out.append("startxref\n$xrefPos\n%%EOF\n")
-        target.writeBytes(out.toString().toByteArray(Charsets.US_ASCII))
-    }
-
-    private fun writeBuyerPng(target: File, document: com.shabab.rubidium.data.model.BuyerReportDocument) {
-        val width = 1080
-        val height = 1520
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        canvas.save()
-        canvas.scale(width / 595f, height / 842f)
-        drawBuyerReportPage(canvas, 595f, 842f, document)
-        canvas.restore()
-        FileOutputStream(target).use { out ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 95, out)
-        }
-        bitmap.recycle()
-    }
-
-    private fun drawBuyerReportPage(
-        canvas: Canvas,
-        width: Float,
-        height: Float,
-        doc: com.shabab.rubidium.data.model.BuyerReportDocument
-    ) {
-        val paperPaint = Paint().apply { color = Color.rgb(246, 244, 239) }
-        val butterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 201, 60) }
-        val inkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(24, 23, 21) }
-        val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(253, 252, 249) }
-        val dangerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(209, 43, 43)
-            textSize = 12f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        }
-        val mutedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(104, 100, 94)
-            textSize = 11f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-        }
-        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(24, 23, 21)
-            textSize = 12f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-        }
-        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(24, 23, 21)
-            textSize = 22f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        }
-        val gradePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(24, 23, 21)
-            textSize = 48f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        }
-
-        canvas.drawRect(0f, 0f, width, height, paperPaint)
-        canvas.drawRoundRect(24f, 20f, width - 24f, 122f, 24f, 24f, butterPaint)
-        canvas.drawCircle(48f, 44f, 5f, inkPaint)
-        canvas.drawText("RUBIDIUM USED PHONE BUYER'S REPORT", 62f, 48f, mutedPaint)
-        canvas.drawText(doc.marketingName, 40f, 82f, titlePaint)
-        canvas.drawText("Date: ${doc.generatedDateLabel} · ${doc.modelCode}", 40f, 104f, bodyPaint)
-
-        canvas.drawRoundRect(24f, 138f, width - 24f, 224f, 18f, 18f, cardPaint)
-        canvas.drawText(doc.verdict.grade.label, 42f, 196f, gradePaint)
-        canvas.drawText(doc.verdict.grade.headline, 168f, 174f, bodyPaint)
-        canvas.drawText(
-            "${doc.verdict.passCount} pass · ${doc.verdict.failCount} fail · ${doc.verdict.skipCount} skip",
-            168f,
-            196f,
-            mutedPaint
-        )
-
-        var y = 248f
-        fun line(label: String, value: String) {
-            canvas.drawText(label, 36f, y, mutedPaint)
-            canvas.drawText(value, 190f, y, bodyPaint)
-            y += 20f
-        }
-        line("OS / Hardware", "${doc.osVersion} · ${doc.memorySummary} / ${doc.storageSummary}")
-        line("IMEI", if (doc.includeImei) doc.rawImeiForOptIn.ifBlank { doc.maskedImei } else "${doc.maskedImei} (masked)")
-        line(
-            "Battery verdict",
-            "${doc.verdict.batteryVerdict.healthPercent}% (${doc.verdict.batteryVerdict.cycles} cycles) · ${doc.verdict.batteryVerdict.tier.pillLabel}"
-        )
-        line("Spec check", doc.verdict.specVerdictLabel)
-        line("Photos attached", "${doc.attachedPhotoUris.size}")
-
-        if (doc.verdict.dealBreakers.isNotEmpty()) {
-            y += 8f
-            canvas.drawText("Deal-breakers:", 36f, y, dangerPaint)
-            y += 18f
-            doc.verdict.dealBreakers.take(4).forEach { db ->
-                canvas.drawText("• $db", 44f, y, dangerPaint)
-                y += 16f
-            }
-        }
-        if (doc.verdict.negotiationPoints.isNotEmpty()) {
-            y += 8f
-            canvas.drawText("Negotiation points:", 36f, y, bodyPaint)
-            y += 18f
-            doc.verdict.negotiationPoints.take(4).forEach { np ->
-                canvas.drawText("• $np", 44f, y, mutedPaint)
-                y += 16f
-            }
-        }
-        y += 8f
-        canvas.drawText("Step results:", 36f, y, bodyPaint)
-        y += 18f
-        doc.stepSummaries.forEach { step ->
-            if (y < height - 56f) {
-                canvas.drawText("${step.stepTitle}: ${step.statusLabel} (${step.detail})", 44f, y, mutedPaint)
-                y += 16f
-            }
-        }
-        if (doc.notes.isNotBlank() && y < height - 24f) {
-            y += 6f
-            canvas.drawText("Notes: ${doc.notes.take(86)}", 36f, y, bodyPaint)
-        }
-    }
+    fun buildBuyerPlainTextSummary(document: com.shabab.rubidium.data.model.BuyerReportDocument): String =
+        ReportExport.buildPlainTextSummary(document)
 }

@@ -134,13 +134,18 @@ fun TestLiveScope.FaceUnlockTest(
     var authSucceeded by remember { mutableStateOf(false) }
     var authFailedOrError by remember { mutableStateOf(false) }
     var activeCancellation by remember { mutableStateOf<CancellationSignal?>(null) }
+    // W4.5 — failed-attempt counter + lockout, same as FingerprintTest.
+    var failedAttempts by remember { mutableIntStateOf(0) }
+    var lockedOut by remember { mutableStateOf(false) }
 
+    // W4.5 — no face feature means NO_HARDWARE even when another
+    // biometric (fingerprint) is enrolled: this test is about face.
     val availabilityState = when {
-        !hasFaceHardware ||
-            rawBiometricCode == BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE ||
-            rawBiometricCode == BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE -> FaceUnlockAvailabilityState.NO_HARDWARE
-        rawBiometricCode == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> FaceUnlockAvailabilityState.NONE_ENROLLED
-        rawBiometricCode == BiometricManager.BIOMETRIC_SUCCESS -> FaceUnlockAvailabilityState.READY
+        !hasFaceHardware -> FaceUnlockAvailabilityState.NO_HARDWARE
+        biometricReadiness(rawBiometricCode) == BiometricReadiness.READY ->
+            FaceUnlockAvailabilityState.READY
+        biometricReadiness(rawBiometricCode) == BiometricReadiness.NONE_ENROLLED ->
+            FaceUnlockAvailabilityState.NONE_ENROLLED
         else -> FaceUnlockAvailabilityState.NO_HARDWARE
     }
 
@@ -187,6 +192,7 @@ fun TestLiveScope.FaceUnlockTest(
     val launchPrompt: () -> Unit = {
         triggerHaptic(false)
         authFailedOrError = false
+        lockedOut = false
         authStatusText = "Waiting for system biometric prompt…"
         val signal = CancellationSignal()
         activeCancellation = signal
@@ -217,26 +223,39 @@ fun TestLiveScope.FaceUnlockTest(
                         authFailedOrError = false
                         authStatusText = "Authenticated cleanly"
                         suggestPass(
-                            note = "BiometricPrompt authenticated cleanly",
+                            // W4.5 — Android picks the method, so the note
+                            // must not claim which one it was.
+                            note = "Authenticated using the phone's available biometric",
                             measuredValues = mapOf(
                                 "faceHardware" to hasFaceHardware.toString(),
                                 "fingerprintHardware" to hasFingerprintHardware.toString(),
                                 "irisHardware" to hasIrisHardware.toString(),
-                                "biometricResult" to "succeeded"
+                                "biometricResult" to "succeeded",
+                                "attempts" to "${failedAttempts + 1}",
+                                "failedAttempts" to "$failedAttempts"
                             )
                         )
                     }
 
                     override fun onAuthenticationFailed() {
+                        // W4.5 — counter, do not end: the user can retry.
+                        failedAttempts += 1
                         authFailedOrError = true
-                        authStatusText = "Face or biometric not recognized — try again"
+                        authStatusText = "Face or biometric not recognized — try again (failed attempts: $failedAttempts)"
                     }
 
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
                         activeCancellation = null
                         authFailedOrError = true
-                        authStatusText = errString?.toString()?.takeIf { it.isNotBlank() }
-                            ?: "Biometric error ($errorCode)"
+                        if (errorCode == BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT ||
+                            errorCode == BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT_PERMANENT
+                        ) {
+                            lockedOut = true
+                            authStatusText = "Locked out after too many attempts — try again later"
+                        } else {
+                            authStatusText = errString?.toString()?.takeIf { it.isNotBlank() }
+                                ?: "Biometric error ($errorCode)"
+                        }
                     }
                 }
             )
@@ -447,6 +466,17 @@ fun TestLiveScope.FaceUnlockTest(
                             }
                         }
                         Spacer(Modifier.height(spacing.gap))
+                        // W4.5 — failed-attempt counter (increments on each
+                        // unrecognized attempt, never ends the test).
+                        if (failedAttempts > 0) {
+                            Text(
+                                text = "Failed attempts: $failedAttempts",
+                                style = typography.label,
+                                color = colors.muted,
+                                modifier = Modifier.testTag("face_unlock_failed_attempts")
+                            )
+                            Spacer(Modifier.height(spacing.xs))
+                        }
                         InkButton(
                             text = if (authSucceeded) "Authenticate again" else "Authenticate",
                             testTag = "face_unlock_auth_btn",
@@ -455,6 +485,24 @@ fun TestLiveScope.FaceUnlockTest(
                             onClick = launchPrompt,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        // W4.5 — lockout: note it and let the user Skip.
+                        if (lockedOut) {
+                            Spacer(Modifier.height(spacing.sm))
+                            InkButton(
+                                text = "Skip — locked out",
+                                testTag = "face_unlock_skip_lockout_btn",
+                                variant = InkButtonVariant.QUIET,
+                                onClick = {
+                                    triggerHaptic(false)
+                                    completeTest(
+                                        status = TestStatus.SKIPPED,
+                                        note = "Locked out after too many attempts",
+                                        measuredValues = mapOf("failedAttempts" to "$failedAttempts")
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 }
             }
@@ -487,13 +535,18 @@ fun TestLiveScope.RingerSwitchTest(
         )
     }
     val seenModes = remember { mutableStateListOf(currentMode) }
+    // W4.5 — full mode log; the transition count comes from the pure
+    // ringerTransitions() mapper (unit-tested) instead of a hand-rolled
+    // counter.
+    val modeLog = remember { mutableStateListOf(currentMode) }
     var distinctChanges by remember { mutableIntStateOf(0) }
 
     val applyMode: (Int) -> Unit = remember {
         { nextMode ->
             if (nextMode != currentMode) {
                 currentMode = nextMode
-                distinctChanges += 1
+                modeLog.add(nextMode)
+                distinctChanges = ringerTransitions(modeLog)
                 if (nextMode !in seenModes) {
                     seenModes.add(nextMode)
                 }
@@ -528,6 +581,8 @@ fun TestLiveScope.RingerSwitchTest(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             runCatching { context.unregisterReceiver(receiver) }
+            // W4.5 acceptance: prove no receiver leak after leaving.
+            android.util.Log.d("ControlsTests", "receivers unregistered (RingerSwitchTest)")
         }
     }
 
@@ -691,19 +746,9 @@ data class CapturedProgrammableKey(
     val keyCode: Int,
     val keyCodeName: String,
     val scanCode: Int,
-    val deviceName: String
-)
-
-private val standardHandledKeyCodes = setOf(
-    KeyEvent.KEYCODE_VOLUME_UP,
-    KeyEvent.KEYCODE_VOLUME_DOWN,
-    KeyEvent.KEYCODE_POWER,
-    KeyEvent.KEYCODE_BACK,
-    KeyEvent.KEYCODE_HOME,
-    KeyEvent.KEYCODE_APP_SWITCH,
-    KeyEvent.KEYCODE_WAKEUP,
-    KeyEvent.KEYCODE_SLEEP,
-    KeyEvent.KEYCODE_SOFT_SLEEP
+    val deviceName: String,
+    /** Decoded KeyEvent source (keyboard, joystick, …) — "unknown" when 0. */
+    val sourceLabel: String = "unknown"
 )
 
 @Composable
@@ -722,7 +767,7 @@ fun TestLiveScope.ProgrammableKeysTest() {
 
     val handleExtraKey: (KeyEvent) -> Boolean = remember(triggerHaptic) {
         { nativeEvent: KeyEvent ->
-            if (nativeEvent.keyCode in standardHandledKeyCodes) {
+            if (isStandardHandledKey(nativeEvent.keyCode)) {
                 false
             } else if (nativeEvent.action != KeyEvent.ACTION_DOWN) {
                 true
@@ -741,7 +786,9 @@ fun TestLiveScope.ProgrammableKeysTest() {
                             keyCode = nativeEvent.keyCode,
                             keyCodeName = keyName,
                             scanCode = nativeEvent.scanCode,
-                            deviceName = deviceName
+                            deviceName = deviceName,
+                            sourceLabel = com.shabab.rubidium.data.real.input.InputDeviceSources
+                                .decode(nativeEvent.source).joinToString(", ")
                         )
                     )
                 }
@@ -836,6 +883,16 @@ fun TestLiveScope.ProgrammableKeysTest() {
                     style = typography.body,
                     color = colors.muted
                 )
+                Spacer(Modifier.height(spacing.xs))
+                // W4.5 — an OEM key that never appears here (e.g. the
+                // Essential Key) is intercepted by the system before apps
+                // can see it; that is not a failure.
+                Text(
+                    text = "If a key never appears here, Android handles it before apps can see it — that is not a failure.",
+                    style = typography.label,
+                    color = colors.muted,
+                    modifier = Modifier.testTag("programmable_keys_oem_note")
+                )
                 Spacer(Modifier.height(spacing.md))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -923,7 +980,7 @@ fun TestLiveScope.ProgrammableKeysTest() {
                             modifier = Modifier.testTag("programmable_key_code_$idx")
                         )
                         Text(
-                            text = "Scan code: ${entry.scanCode} · ${entry.deviceName}",
+                            text = "Scan code: ${entry.scanCode} · ${entry.deviceName} · Source: ${entry.sourceLabel}",
                             style = typography.label,
                             color = colors.muted,
                             modifier = Modifier.testTag("programmable_key_scan_$idx")

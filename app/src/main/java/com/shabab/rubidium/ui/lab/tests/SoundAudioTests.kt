@@ -110,9 +110,9 @@ import kotlin.random.Random
 
 private const val AUDIO_SAMPLE_RATE = 44_100
 internal const val AUDIO_TEST_SAMPLE_RATE = AUDIO_SAMPLE_RATE
-private const val SPEAKER_RAMP_MS = 1_000f
+private const val SPEAKER_RAMP_MS = 1_500f
 private const val MIC_RECORD_MAX_SECONDS = 5
-internal const val AUDIO_MIC_PASS_PEAK_DB = -35.0f
+internal const val AUDIO_MIC_PASS_PEAK_DB = -50.0f
 internal const val AUDIO_MIC_AUDIBLE_FLOOR_DB = -45.0f
 private const val MIC_PASS_PEAK_THRESHOLD_DB = AUDIO_MIC_PASS_PEAK_DB
 private const val MIC_AUDIBLE_FLOOR_DB = AUDIO_MIC_AUDIBLE_FLOOR_DB
@@ -175,14 +175,25 @@ fun TestLiveScope.SpeakerTest() {
     val testedModes = remember { mutableStateListOf<SpeakerRouteMode>() }
     var playbackJob by remember { mutableStateOf<Job?>(null) }
     var callBlockedNotice by remember { mutableStateOf(false) }
+    // W5.5 — media volume 0 means the test tone would be silent and the
+    // speaker would wrongly Fail. Checked on entry, on resume, and at
+    // every Play tap; Play is blocked until the user raises it.
+    var musicVolumeZero by remember { mutableStateOf(false) }
+
+    // Declared before checkMusicVolume: the local function reads it.
+    val audioManager = remember(context) {
+        context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+
+    fun checkMusicVolume() {
+        musicVolumeZero = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
+    }
+
+    LaunchedEffect(Unit) { checkMusicVolume() }
 
     val latestRoute by rememberUpdatedState(routeMode)
     val latestSignal by rememberUpdatedState(signalKind)
     val latestVolume by rememberUpdatedState(targetVolume)
-
-    val audioManager = remember(context) {
-        context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-    }
 
     val stopPlayback: () -> Unit = {
         playbackJob?.cancel()
@@ -197,6 +208,9 @@ fun TestLiveScope.SpeakerTest() {
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 stopPlayback()
             }
+            if (event == Lifecycle.Event.ON_RESUME) {
+                checkMusicVolume()
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
@@ -210,7 +224,12 @@ fun TestLiveScope.SpeakerTest() {
         // Refuse audio if an active voice/ringtone call is underway
         val callBusy = audioManager?.mode == AudioManager.MODE_IN_CALL ||
             audioManager?.mode == AudioManager.MODE_RINGTONE
-        if (callBusy) {
+        // W5.5 — re-check at tap time: a silent tone would wrongly Fail
+        // the speaker, so refuse to start while media volume is 0.
+        checkMusicVolume()
+        if (musicVolumeZero) {
+            callBlockedNotice = false
+        } else if (callBusy) {
             callBlockedNotice = true
         } else {
             callBlockedNotice = false
@@ -270,7 +289,7 @@ fun TestLiveScope.SpeakerTest() {
                 }
                 Spacer(Modifier.height(spacing.xs))
                 Text(
-                    text = "Audio begins at 20% and ramps up smoothly over 1 second. Keep the bottom loudspeaker away from your ear, and stops automatically on pause, Back, or phone calls.",
+                    text = "Audio begins at 20% and ramps up smoothly over 1.5 seconds. Keep the bottom loudspeaker away from your ear, and stops automatically on pause, Back, or phone calls.",
                     style = typography.body,
                     color = colors.muted
                 )
@@ -280,6 +299,33 @@ fun TestLiveScope.SpeakerTest() {
                         text = "Paused — phone call active",
                         hue = colors.warn,
                         testTag = "speaker_call_blocked_notice"
+                    )
+                }
+                // W5.5 — media volume 0: the tone would be silent.
+                if (musicVolumeZero) {
+                    Spacer(Modifier.height(spacing.sm))
+                    LabPill(
+                        text = "Raise your volume — media volume is 0",
+                        hue = colors.warn,
+                        testTag = "speaker_volume_zero_pill"
+                    )
+                    Spacer(Modifier.height(spacing.sm))
+                    InkButton(
+                        text = "Raise volume",
+                        testTag = "speaker_raise_volume_btn",
+                        variant = InkButtonVariant.QUIET,
+                        onClick = {
+                            triggerHaptic(false)
+                            runCatching {
+                                audioManager?.adjustStreamVolume(
+                                    AudioManager.STREAM_MUSIC,
+                                    AudioManager.ADJUST_RAISE,
+                                    AudioManager.FLAG_SHOW_UI
+                                )
+                            }
+                            checkMusicVolume()
+                        },
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
@@ -424,9 +470,12 @@ fun TestLiveScope.SpeakerTest() {
                 Spacer(Modifier.height(spacing.xs))
                 InkSlider(
                     value = targetVolume,
-                    onValueChange = { targetVolume = it.coerceIn(0.05f, 1f) },
+                    // W5.5 — gain caps at 80%: full-scale test tones at
+                    // 100% risk clipping the small loudspeaker and the
+                    // user's hearing; 80% is the prompt's safety cap.
+                    onValueChange = { targetVolume = it.coerceIn(0.05f, 0.8f) },
                     testTag = "speaker_volume_slider",
-                    valueRange = 0.05f..1f,
+                    valueRange = 0.05f..0.8f,
                     onColor = colors.hardwareHue
                 )
                 if (isPlaying && rampProgress < 0.99f) {
@@ -450,6 +499,9 @@ fun TestLiveScope.SpeakerTest() {
                     variant = if (isPlaying) InkButtonVariant.INK else InkButtonVariant.SIGNAL,
                     hue = if (isPlaying) null else colors.hardwareHue,
                     icon = if (isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                    // W5.5 — blocked while media volume is 0 (silent tone
+                    // would wrongly Fail the speaker); Stop stays enabled.
+                    enabled = isPlaying || !musicVolumeZero,
                     onClick = {
                         triggerHaptic(false)
                         if (isPlaying) stopPlayback() else startPlayback()
@@ -710,7 +762,11 @@ internal suspend fun runSpeakerAudioLoop(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 runCatching { audioManager.clearCommunicationDevice() }
             }
+            // Meticulous fix: reset after restoring, so the next earpiece
+            // entry captures the mode fresh instead of restoring a stale
+            // mode saved before an intervening call or mode change.
             prevAudioMode?.let { old -> runCatching { audioManager.mode = old } }
+            prevAudioMode = null
         }
 
         val minBuf = AudioTrack.getMinBufferSize(
@@ -786,7 +842,9 @@ internal suspend fun runSpeakerAudioLoop(
             val ramp = (elapsedMs / SPEAKER_RAMP_MS).coerceIn(0f, 1f)
             withContext(Dispatchers.Main) { onRampUpdate(ramp) }
 
-            val effectiveGain = getVolume().coerceIn(0f, 1f) * ramp
+            // W5.5 — structural 80% cap, matching the slider: even a stale
+            // or programmatic volume above 0.8 never reaches the speaker.
+            val effectiveGain = getVolume().coerceIn(0f, 0.8f) * ramp
             val signal = getSignal()
 
             for (i in 0 until framesPerChunk) {
@@ -1384,7 +1442,10 @@ fun TestLiveScope.MicrophoneTest() {
                             text = if (recordPeakDb >= MIC_PASS_PEAK_THRESHOLD_DB) {
                                 "Peak threshold met"
                             } else {
-                                "Peak > -35 dB needed"
+                                // W5.5 — threshold is the -50 dBFS constant,
+                                // not a hardcoded string, so the pill can
+                                // never drift from the actual gate.
+                                "Peak > ${MIC_PASS_PEAK_THRESHOLD_DB.toInt()} dB needed"
                             },
                             hue = if (recordPeakDb >= MIC_PASS_PEAK_THRESHOLD_DB) colors.cleanHue else colors.well,
                             testTag = "mic_peak_check_pill"
@@ -1394,6 +1455,18 @@ fun TestLiveScope.MicrophoneTest() {
                             hue = if (playbackAudible) colors.cleanHue else colors.well,
                             testTag = "mic_playback_check_pill"
                         )
+                        // W5.5 — live cue while listening/recording with no
+                        // signal yet: the user should speak louder instead
+                        // of wondering why nothing registers.
+                        if ((captureMode == MicCaptureMode.HOLD_LIVE || captureMode == MicCaptureMode.RECORDING_5S) &&
+                            peakDb < MIC_PASS_PEAK_THRESHOLD_DB
+                        ) {
+                            LabPill(
+                                text = "No signal — speak louder",
+                                hue = colors.well,
+                                testTag = "mic_no_signal_pill"
+                            )
+                        }
                     }
                 }
             }

@@ -1,7 +1,5 @@
 package com.shabab.rubidium.ui.now
 
-import android.content.Context
-import android.provider.Settings
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -21,11 +19,7 @@ import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -37,9 +31,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.shabab.rubidium.data.DeviceIdentityRepository
-import com.shabab.rubidium.data.DeviceIdentitySnapshot
-import com.shabab.rubidium.data.RealDeviceIdentityRepository
+import com.shabab.rubidium.data.SecurityStatus
+import com.shabab.rubidium.data.SecurityStatusRepository
 import com.shabab.rubidium.data.SystemRepository
 import com.shabab.rubidium.data.fake.FakeSystemRepository
 import com.shabab.rubidium.data.model.NetworkTransport
@@ -47,17 +40,15 @@ import com.shabab.rubidium.data.model.ResourceState
 import com.shabab.rubidium.data.model.SamplingRate
 import com.shabab.rubidium.data.model.SystemSnapshot
 import com.shabab.rubidium.data.model.ThermalStatus
+import com.shabab.rubidium.data.real.RealSecurityStatusRepository
+import com.shabab.rubidium.data.real.connectivity.TelephonyTelemetryReader
+import com.shabab.rubidium.data.real.connectivity.WifiTelemetryReader
 import com.shabab.rubidium.domain.FormatUtils
 import com.shabab.rubidium.domain.FormatUtils.withTabularFigures
 import com.shabab.rubidium.domain.Formatters
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.SignalDot
 import com.shabab.rubidium.ui.design.shapes.RubidiumShape
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import java.time.LocalDate
-import java.time.temporal.ChronoUnit
-import java.util.Locale
 import kotlin.math.roundToInt
 
 private val SECURITY_WIDE_MIN_HEIGHT = 96.dp
@@ -67,12 +58,16 @@ data class HeatGlanceUi(
     val tempDisplayRounded: Int = 38,
     val tempText: String = FormatUtils.temperature(38f, decimals = 0),
     val unitSymbol: String = if (Formatters.useFahrenheit) "°F" else "°C",
-    val moodLabel: String = "Cool",
+    val moodLabel: String = "Warm",
     val thermalStatus: ThermalStatus = ThermalStatus.NONE,
+    /** W3.4 — raw °C (display units may be °F); drives the attention rule. */
+    val tempC: Float = 38f,
     val tempFraction: Float = 0.36f
 ) {
+    /** W3.4 — attention when status ≥ Moderate OR temp > 40 °C. */
     val isAttention: Boolean
-        get() = thermalStatus == ThermalStatus.MODERATE || thermalStatus == ThermalStatus.SEVERE
+        get() = thermalStatus == ThermalStatus.MODERATE || thermalStatus == ThermalStatus.SEVERE ||
+            tempC > 40f
 
     val statusLine: String
         get() = "$tempText · $moodLabel"
@@ -83,6 +78,8 @@ data class NetworkGlanceUi(
     val upMbps: Float = 2.8f,
     val transport: NetworkTransport = NetworkTransport.WIFI,
     val signalBars: Int = 4,
+    /** W6.3 — mobile operator ("Grameenphone"), null on Wi-Fi or when unreadable. */
+    val operatorLabel: String? = null,
     val useMbps: Boolean = Formatters.useMbps
 ) {
     private val downPair: Pair<String, String>
@@ -95,12 +92,16 @@ data class NetworkGlanceUi(
         get() = downPair.second
 
     val statusLine: String
-        get() = "${transport.label} · ↑ ${FormatUtils.speedFromMbps(upMbps, useMbps = useMbps)}"
+        get() = if (operatorLabel != null) {
+            "${transport.label} · $operatorLabel · ↑ ${FormatUtils.speedFromMbps(upMbps, useMbps = useMbps)}"
+        } else {
+            "${transport.label} · ↑ ${FormatUtils.speedFromMbps(upMbps, useMbps = useMbps)}"
+        }
 }
 
 data class SecurityGlanceUi(
-    val patchAgeDays: Long = 60L,
-    val patchAgeLabel: String = FormatUtils.relativeTimeFromDays(60L),
+    val patchAgeDays: Long = -1L,
+    val patchAgeLabel: String = "Unknown",
     val bootloaderLocked: Boolean = true,
     val developerOptionsOn: Boolean = false,
     val usbDebuggingOn: Boolean = false
@@ -128,11 +129,13 @@ data class SecurityGlanceUi(
 fun HeatGlanceTile(
     onNavigateTool: (String) -> Unit,
     modifier: Modifier = Modifier,
-    systemRepository: SystemRepository = remember { FakeSystemRepository() }
+    systemRepository: SystemRepository = remember { FakeSystemRepository() },
+    // W10.6 — the Settings monitoring interval (was hardcoded 1 s).
+    samplingRate: SamplingRate = SamplingRate.S_1
 ) {
     val isVisible = rememberGlanceVisible()
-    val systemFlow = remember(systemRepository, isVisible) {
-        systemRepository.observeSystem(SamplingRate.S_1, isPaused = !isVisible)
+    val systemFlow = remember(systemRepository, isVisible, samplingRate) {
+        systemRepository.observeSystem(samplingRate, isPaused = !isVisible)
     }
     val sysRes = systemFlow.collectAsGlanceState(initialValue = ResourceState.Loading)
     val snap = (sysRes as? ResourceState.Success<SystemSnapshot>)?.data
@@ -155,8 +158,14 @@ fun HeatGlanceTile(
             } else {
                 rawC.roundToInt()
             }
+            // W3.4 — at status None the mood follows the temperature:
+            // <35 °C Cool, 35–40 °C Warm, >40 °C Hot.
             val mood = when (snap.thermalStatus) {
-                ThermalStatus.NONE -> "Cool"
+                ThermalStatus.NONE -> when {
+                    rawC < 35f -> "Cool"
+                    rawC <= 40f -> "Warm"
+                    else -> "Hot"
+                }
                 ThermalStatus.LIGHT -> "Warm"
                 ThermalStatus.MODERATE -> "Moderate"
                 ThermalStatus.SEVERE -> "Hot"
@@ -167,6 +176,7 @@ fun HeatGlanceTile(
                 unitSymbol = unitLabel,
                 moodLabel = mood,
                 thermalStatus = snap.thermalStatus,
+                tempC = rawC,
                 tempFraction = ((rawC - 20f) / 55f).coerceIn(0.08f, 1f)
             )
         }
@@ -229,11 +239,27 @@ fun HeatGlanceTile(
 fun NetworkGlanceTile(
     onNavigateTool: (String) -> Unit,
     modifier: Modifier = Modifier,
-    systemRepository: SystemRepository = remember { FakeSystemRepository() }
+    systemRepository: SystemRepository = remember { FakeSystemRepository() },
+    // W6.3 — optional shared readers (the container's). Null creates a
+    // local reader from LocalContext, like SecurityGlanceTile does for
+    // its repository: the tile's reads need no callbacks (cached
+    // connection info / direct signalStrength getter), so a local
+    // reader is safe here.
+    wifiTelemetryReader: WifiTelemetryReader? = null,
+    telephonyTelemetryReader: TelephonyTelemetryReader? = null,
+    // W10.6 — the Settings monitoring interval (was hardcoded 1 s).
+    samplingRate: SamplingRate = SamplingRate.S_1
 ) {
+    val context = LocalContext.current
+    val wifiReader = remember(wifiTelemetryReader, context) {
+        wifiTelemetryReader ?: WifiTelemetryReader(context.applicationContext)
+    }
+    val telephonyReader = remember(telephonyTelemetryReader, context) {
+        telephonyTelemetryReader ?: TelephonyTelemetryReader(context.applicationContext)
+    }
     val isVisible = rememberGlanceVisible()
-    val systemFlow = remember(systemRepository, isVisible) {
-        systemRepository.observeSystem(SamplingRate.S_1, isPaused = !isVisible)
+    val systemFlow = remember(systemRepository, isVisible, samplingRate) {
+        systemRepository.observeSystem(samplingRate, isPaused = !isVisible)
     }
     val sysRes = systemFlow.collectAsGlanceState(initialValue = ResourceState.Loading)
     val snap = (sysRes as? ResourceState.Success<SystemSnapshot>)?.data
@@ -242,19 +268,38 @@ fun NetworkGlanceTile(
         if (snap == null) {
             NetworkGlanceUi(useMbps = Formatters.useMbps)
         } else {
-            val downMbps = (snap.netDownKbps * 8f / 1000f).coerceAtLeast(0.1f)
-            val upMbps = (snap.netUpKbps * 8f / 1000f).coerceAtLeast(0.1f)
-            val bars = when {
+            // W9.5 — no 0.1 Mbps floor: an idle connection reads 0,
+            // not a phantom 0.1 Mbps.
+            val downMbps = (snap.netDownKbps * 8f / 1000f).coerceAtLeast(0f)
+            val upMbps = (snap.netUpKbps * 8f / 1000f).coerceAtLeast(0f)
+            val isWifi = snap.netTransport == NetworkTransport.WIFI
+            // W6.3 — real signal bars, not the old speed-derived guess:
+            // Wi-Fi RSSI level from the Wi-Fi reader, mobile level from
+            // the telephony reader. The speed thresholds below are only
+            // the fallback when neither reader can tell us (no
+            // permission / no SIM / fake mode).
+            val realBars = if (isWifi) {
+                wifiReader.readSignalBars()
+            } else {
+                telephonyReader.readMobileSignalLevel()
+            }
+            val bars = realBars ?: when {
                 downMbps >= 10f -> 4
                 downMbps >= 5f -> 3
                 downMbps >= 1.5f -> 2
                 else -> 1
+            }
+            val operator = if (isWifi) {
+                null
+            } else {
+                telephonyReader.readOperatorText().takeIf { it.isNotBlank() && it != "—" }
             }
             NetworkGlanceUi(
                 downMbps = downMbps,
                 upMbps = upMbps,
                 transport = snap.netTransport,
                 signalBars = bars,
+                operatorLabel = operator,
                 useMbps = Formatters.useMbps
             )
         }
@@ -327,45 +372,30 @@ fun NetworkGlanceTile(
 fun SecurityGlanceTile(
     onNavigateTool: (String) -> Unit,
     modifier: Modifier = Modifier,
-    deviceIdentityRepository: DeviceIdentityRepository? = null
+    securityRepository: SecurityStatusRepository? = null
 ) {
     val context = LocalContext.current
-    val resolvedRepo = remember(deviceIdentityRepository, context) {
-        deviceIdentityRepository ?: RealDeviceIdentityRepository(context.applicationContext)
+    val resolvedRepo = remember(securityRepository, context) {
+        securityRepository ?: RealSecurityStatusRepository(context.applicationContext)
     }
-    val identityFlow = remember(resolvedRepo) { resolvedRepo.observeIdentity() }
-    val identity = identityFlow.collectAsGlanceState(initialValue = DeviceIdentitySnapshot(
-        modelHeadline = "",
-        socSummary = "",
-        osSummary = "",
-        socSpecs = emptyList(),
-        memorySpecs = emptyList(),
-        batterySpecs = emptyList(),
-        systemSpecs = emptyList(),
-        protectedIdentifiers = emptyList()
-    ))
+    val statusFlow = remember(resolvedRepo) { resolvedRepo.observeSecurityStatus() }
+    val status = statusFlow.collectAsGlanceState(
+        initialValue = SecurityStatus(
+            patchAgeDays = -1L,
+            patchDate = "—",
+            bootloaderLocked = null,
+            developerOptionsOn = false,
+            usbDebuggingOn = false
+        )
+    )
 
-    val isVisible = rememberGlanceVisible()
-    var devAndAdb by remember { mutableStateOf(readDeveloperAndAdbFlags(context)) }
-    LaunchedEffect(isVisible, context) {
-        if (!isVisible) return@LaunchedEffect
-        while (isActive) {
-            devAndAdb = readDeveloperAndAdbFlags(context)
-            delay(1_000L)
-        }
-    }
-
-    val state = remember(identity.securityPatch, identity.bootloader, devAndAdb) {
-        val patchAgeDays = computePatchAgeDays(identity.securityPatch)
-        val patchAgeLabel = formatPatchAgeLabel(patchAgeDays)
-        val blRaw = identity.bootloader.lowercase(Locale.US)
-        val blLocked = !blRaw.contains("unlock") && !blRaw.contains("orange")
+    val state = remember(status) {
         SecurityGlanceUi(
-            patchAgeDays = patchAgeDays,
-            patchAgeLabel = patchAgeLabel,
-            bootloaderLocked = blLocked,
-            developerOptionsOn = devAndAdb.first,
-            usbDebuggingOn = devAndAdb.second
+            patchAgeDays = status.patchAgeDays,
+            patchAgeLabel = formatPatchAgeLabel(status.patchAgeDays),
+            bootloaderLocked = status.bootloaderLocked ?: true,
+            developerOptionsOn = status.developerOptionsOn,
+            usbDebuggingOn = status.usbDebuggingOn
         )
     }
 
@@ -614,25 +644,6 @@ private fun SecurityDotItem(
             overflow = TextOverflow.Ellipsis
         )
     }
-}
-
-private fun readDeveloperAndAdbFlags(context: Context): Pair<Boolean, Boolean> {
-    val devEnabled = runCatching {
-        Settings.Global.getInt(context.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) != 0
-    }.getOrDefault(false)
-    val adbEnabled = runCatching {
-        Settings.Global.getInt(context.contentResolver, Settings.Global.ADB_ENABLED, 0) != 0
-    }.getOrDefault(false)
-    return devEnabled to adbEnabled
-}
-
-private fun computePatchAgeDays(patchStr: String): Long {
-    val clean = patchStr.trim()
-    if (clean.isEmpty() || clean.equals("Unavailable", ignoreCase = true)) {
-        return 60L
-    }
-    val parsed = runCatching { LocalDate.parse(clean) }.getOrNull() ?: return 60L
-    return ChronoUnit.DAYS.between(parsed, LocalDate.now()).coerceAtLeast(0L)
 }
 
 private fun formatPatchAgeLabel(ageDays: Long): String {

@@ -57,7 +57,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.model.AlbumSummary
 import com.shabab.rubidium.data.model.ScreenshotAlbum
 import com.shabab.rubidium.data.model.ScreenshotItem
@@ -174,21 +174,21 @@ fun HowDetectedInfoSheet(
                 shape = RubidiumShape.CLOVER_4,
                 hue = colors.filesHue,
                 title = "Duplicates & Similar",
-                desc = "Perceptual image hashes match near-identical captures, even when a notification banner or crop shifts."
+                desc = "Perceptual image hashes (dHash) group near-identical captures. Exact duplicates are verified byte-for-byte (SHA-256) before they are grouped."
             )
             DetectionExplainRow(
                 icon = Icons.Rounded.ImageSearch,
                 shape = RubidiumShape.SUNNY,
                 hue = colors.cleanHue,
                 title = "Best Copy Scoring",
-                desc = "Scores crispness, aspect fidelity, and clean status bars so Keep Best preserves the clearest frame."
+                desc = "Scores resolution (45), image detail (35) and recency (20) so Keep Best preserves the clearest, newest frame. It is an ordering heuristic, not a measure of image quality."
             )
             DetectionExplainRow(
                 icon = Icons.Rounded.Info,
                 shape = RubidiumShape.GEM,
                 hue = colors.hardwareHue,
                 title = "Old & Junk Rules",
-                desc = "Flags captures untouched for 90+ days, accidental lock-screen shots, and transient volume overlays."
+                desc = "Flags captures untouched for 30+ days, and near-blank or solid-colour shots (under 8 KB with almost no variation). The app cannot detect lock screens, notification banners or volume overlays."
             )
             InkButton(
                 text = stringResource(R.string.action_close),
@@ -376,9 +376,10 @@ fun ScreenshotViewerOverlay(
                         modifier = Modifier.fillMaxSize(),
                         testTag = "ss_viewer_page_${item.id}"
                     ) {
-                        ScreenshotFakeUiArt(
+                        ScreenshotThumbnail(
                             item = item,
                             cornerRadius = radii.thumbnail,
+                            targetSizePx = 1080,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f)
@@ -500,13 +501,15 @@ private fun SplitCompareStage(
             val handleWidthPx = with(density) { sizes.screenshotDividerHandleSize.toPx() }
             val dividerCenterPx = splitFraction * totalWidthPx
 
-            ScreenshotFakeUiArt(
+            ScreenshotThumbnail(
                 item = afterItem,
+                targetSizePx = 1080,
                 modifier = Modifier.fillMaxSize()
             )
 
-            ScreenshotFakeUiArt(
+            ScreenshotThumbnail(
                 item = beforeItem,
+                targetSizePx = 1080,
                 modifier = Modifier
                     .fillMaxSize()
                     .drawWithContent {

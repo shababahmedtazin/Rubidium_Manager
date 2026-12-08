@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -24,7 +25,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -33,11 +33,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shabab.rubidium.data.model.BatteryHealthSnapshot
+import com.shabab.rubidium.data.model.BatteryHealthVerdict
 import com.shabab.rubidium.data.model.ResourceState
+import com.shabab.rubidium.data.real.battery.health.DesignCapacityResolver
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.BarChart
-import com.shabab.rubidium.ui.design.components.EmptyState
+import com.shabab.rubidium.ui.design.components.Dialog
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
 import com.shabab.rubidium.ui.design.components.InkLazyScaffold
@@ -53,106 +61,9 @@ import com.shabab.rubidium.ui.design.lab.LabPill
 import com.shabab.rubidium.ui.design.lab.SpecRow
 import com.shabab.rubidium.ui.design.lab.copyLabTextToClipboard
 import com.shabab.rubidium.ui.design.shapes.RubidiumShape
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.launch
 import java.util.Locale
 
 const val ROUTE_BATTERY_HEALTH = "battery-health"
-
-enum class BatteryHealthVerdict(val label: String) {
-    GOOD("Good"),
-    FAIR("Fair"),
-    REPLACE_SOON("Replace soon")
-}
-
-data class BatteryChargeBandWear(
-    val rangeLabel: String,
-    val multiplierLabel: String,
-    val relativeWear: Float,
-    val isHighWear: Boolean
-)
-
-data class BatteryHealthSnapshot(
-    val healthPercent: Int,
-    val verdict: BatteryHealthVerdict,
-    val estimatedCapacityMah: Int,
-    val designCapacityMah: Int,
-    val chargeCycles: Int,
-    val lastSessionWearPercent: Float,
-    val lastSessionSpanLabel: String,
-    val remainingChargesForStable: Int,
-    val minChargeSpanPercent: Int,
-    val wearByChargeBand: List<BatteryChargeBandWear>
-)
-
-interface BatteryHealthRepository {
-    fun observeBatteryHealth(): Flow<ResourceState<BatteryHealthSnapshot>>
-    suspend fun refresh()
-}
-
-@OptIn(ExperimentalCoroutinesApi::class)
-class FakeBatteryHealthRepository : BatteryHealthRepository {
-    private val refreshTick = MutableStateFlow(0)
-
-    override fun observeBatteryHealth(): Flow<ResourceState<BatteryHealthSnapshot>> =
-        refreshTick.asStateFlow().flatMapLatest {
-            flow {
-                emit(ResourceState.Loading)
-                delay(180)
-                emit(ResourceState.Success(buildFakeSnapshot()))
-            }
-        }
-
-    override suspend fun refresh() {
-        refreshTick.value += 1
-    }
-
-    private fun buildFakeSnapshot(): BatteryHealthSnapshot = BatteryHealthSnapshot(
-        healthPercent = 89,
-        verdict = BatteryHealthVerdict.GOOD,
-        estimatedCapacityMah = 4450,
-        designCapacityMah = 5000,
-        chargeCycles = 342,
-        lastSessionWearPercent = 0.06f,
-        lastSessionSpanLabel = "22% → 94%",
-        remainingChargesForStable = 2,
-        minChargeSpanPercent = 30,
-        wearByChargeBand = listOf(
-            BatteryChargeBandWear(
-                rangeLabel = "20–40%",
-                multiplierLabel = "0.2x",
-                relativeWear = 0.16f,
-                isHighWear = false
-            ),
-            BatteryChargeBandWear(
-                rangeLabel = "40–60%",
-                multiplierLabel = "0.3x",
-                relativeWear = 0.25f,
-                isHighWear = false
-            ),
-            BatteryChargeBandWear(
-                rangeLabel = "60–80%",
-                multiplierLabel = "0.5x",
-                relativeWear = 0.42f,
-                isHighWear = false
-            ),
-            BatteryChargeBandWear(
-                rangeLabel = "80–100%",
-                multiplierLabel = "1.2x+",
-                relativeWear = 1.00f,
-                isHighWear = true
-            )
-        )
-    )
-}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -160,20 +71,11 @@ fun BatteryHealthScreen(
     onBack: () -> Unit,
     onShowSnackbar: (String) -> Unit,
     modifier: Modifier = Modifier,
-    repository: BatteryHealthRepository = remember { FakeBatteryHealthRepository() },
+    viewModel: BatteryHealthViewModel,
     onOpenBatteryStats: () -> Unit = {},
     onRunChargerTester: () -> Unit = {}
 ) {
-    val scope = rememberCoroutineScope()
-    val healthFlow = remember(repository, scope) {
-        repository.observeBatteryHealth()
-            .stateIn(
-                scope = scope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = ResourceState.Loading
-            )
-    }
-    val state by healthFlow.collectAsStateWithLifecycle()
+    val state by viewModel.state.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val colors = RubidiumTheme.colors
@@ -183,6 +85,7 @@ fun BatteryHealthScreen(
     val accent = colors.hardwareHue
 
     var showInfoSheet by rememberSaveable { mutableStateOf(false) }
+    var showRatedCapacityDialog by rememberSaveable { mutableStateOf(false) }
 
     BackHandler(enabled = showInfoSheet) {
         showInfoSheet = false
@@ -223,11 +126,12 @@ fun BatteryHealthScreen(
                 foreground = fg,
                 preferredAlpha = if (colors.isHighContrast) 0.90f else 0.78f
             )
-            if (snapshot != null) {
+            if (snapshot != null && snapshot.healthPercent != null) {
                 val pillHue = when (snapshot.verdict) {
                     BatteryHealthVerdict.GOOD -> colors.cleanHue
                     BatteryHealthVerdict.FAIR -> colors.filesHue
                     BatteryHealthVerdict.REPLACE_SOON -> colors.danger
+                    null -> colors.well
                 }
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -241,15 +145,25 @@ fun BatteryHealthScreen(
                         color = fg,
                         modifier = Modifier.testTag("battery_health_hero_numeral")
                     )
-                    LabPill(
-                        text = snapshot.verdict.label,
-                        hue = pillHue,
-                        testTag = "battery_health_status_pill"
-                    )
+                    if (snapshot.verdict != null) {
+                        LabPill(
+                            text = snapshot.verdict.label,
+                            hue = pillHue,
+                            testTag = "battery_health_status_pill"
+                        )
+                    }
                 }
                 Spacer(Modifier.height(spacing.xs))
+                val plateSubtitle = when {
+                    snapshot.reportedByAndroid -> "Reported by Android"
+                    snapshot.designCapacityMah != null ->
+                        "Estimated vs ${snapshot.designCapacityMah} mAh design"
+                    snapshot.estimatedCapacityMah != null ->
+                        "Estimated capacity only — add your rated capacity below"
+                    else -> "Not enough charge data yet"
+                }
                 Text(
-                    text = "Estimated vs ${snapshot.designCapacityMah} mAh design · Fake data",
+                    text = plateSubtitle,
                     style = typography.label,
                     color = fgMuted
                 )
@@ -260,6 +174,12 @@ fun BatteryHealthScreen(
                     size = NumeralSize.DISPLAY_72,
                     color = fg
                 )
+                Spacer(Modifier.height(spacing.xs))
+                Text(
+                    text = "Not enough charge data yet",
+                    style = typography.label,
+                    color = fgMuted
+                )
             }
         },
         modifier = modifier
@@ -268,27 +188,68 @@ fun BatteryHealthScreen(
             item(key = "battery_health_state") {
                 StateContainer(
                     state = state,
-                    onRetry = { scope.launch { repository.refresh() } },
+                    onRetry = { viewModel.refresh() },
                     accentColor = accent
                 ) {}
             }
         } else {
             val data = (state as ResourceState.Success<BatteryHealthSnapshot>).data
-            if (data.designCapacityMah <= 0) {
-                item(key = "battery_health_empty") {
-                    EmptyState(
-                        title = "No capacity readings yet",
-                        subtitle = "Complete a charge session to begin estimating full-charge capacity.",
-                        accentColor = accent,
-                        actionLabel = "Refresh",
-                        onAction = { scope.launch { repository.refresh() } }
-                    )
+            if (data.healthPercent == null) {
+                // Waiting state: no OS report and fewer than 2 valid
+                // charge sessions yet. The estimate appears automatically
+                // once enough real charges are recorded.
+                item(key = "battery_health_waiting") {
+                    Panel(
+                        hue = colors.well,
+                        testTag = "battery_health_progress_panel"
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(spacing.md),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ShapeTile(
+                                icon = Icons.Rounded.Schedule,
+                                shape = RubidiumShape.PILL,
+                                hue = accent,
+                                size = sizes.shapeTileSmall,
+                                contentDescription = null
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(spacing.xs)
+                            ) {
+                                Text(
+                                    text = "Needs ${data.remainingChargesForStable} more charges of at least ${data.minChargeSpanPercent}% for a stable estimate",
+                                    style = typography.panelTitle,
+                                    color = colors.ink,
+                                    modifier = Modifier.testTag("battery_health_progress_note")
+                                )
+                                Text(
+                                    text = "Longer continuous charge spans give the charge counter cleaner samples to narrow down capacity.",
+                                    style = typography.label,
+                                    color = colors.muted
+                                )
+                            }
+                        }
+                        if (data.designCapacityMah == null) {
+                            Spacer(Modifier.height(spacing.md))
+                            InkButton(
+                                text = "Add rated capacity",
+                                testTag = "battery_health_add_capacity_btn",
+                                variant = InkButtonVariant.SIGNAL,
+                                hue = accent,
+                                onClick = { showRatedCapacityDialog = true },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
                 }
             } else {
                 item(key = "health_metrics_header") {
                     SectionHeader(
                         title = "Capacity & cycles",
-                        actionLabel = "Estimated",
+                        actionLabel = if (data.reportedByAndroid) "Reported by Android" else "Estimated",
                         actionColor = accent
                     )
                 }
@@ -306,39 +267,53 @@ fun BatteryHealthScreen(
                     Panel(testTag = "battery_health_metrics_panel") {
                         SpecRow(
                             label = "Estimated capacity vs design",
-                            value = "${data.estimatedCapacityMah} mAh / ${data.designCapacityMah} mAh (Estimated)",
+                            value = when {
+                                data.estimatedCapacityMah != null && data.designCapacityMah != null ->
+                                    "${data.estimatedCapacityMah} mAh / ${data.designCapacityMah} mAh (Estimated)"
+                                data.estimatedCapacityMah != null ->
+                                    "${data.estimatedCapacityMah} mAh (Estimated)"
+                                else -> "—"
+                            },
                             testTag = "health_row_capacity",
                             onClick = {
-                                copyValue(
-                                    "Estimated capacity vs design",
-                                    "${data.estimatedCapacityMah} mAh / ${data.designCapacityMah} mAh"
-                                )
+                                val value = when {
+                                    data.estimatedCapacityMah != null && data.designCapacityMah != null ->
+                                        "${data.estimatedCapacityMah} mAh / ${data.designCapacityMah} mAh"
+                                    data.estimatedCapacityMah != null ->
+                                        "${data.estimatedCapacityMah} mAh"
+                                    else -> return@SpecRow
+                                }
+                                copyValue("Estimated capacity vs design", value)
                             }
                         )
                         SpecRow(
                             label = "Charge cycles",
-                            value = "${data.chargeCycles} cycles",
+                            value = data.chargeCycles?.let { "$it cycles" } ?: "—",
                             testTag = "health_row_cycles",
                             onClick = {
-                                copyValue("Charge cycles", "${data.chargeCycles} cycles")
+                                data.chargeCycles?.let {
+                                    copyValue("Charge cycles", "$it cycles")
+                                }
                             }
                         )
-                        SpecRow(
-                            label = "Wear of last charge session",
-                            value = String.format(
-                                Locale.US,
-                                "%.2f%% · %s (Estimated)",
-                                data.lastSessionWearPercent,
-                                data.lastSessionSpanLabel
-                            ),
-                            testTag = "health_row_last_wear",
-                            onClick = {
-                                copyValue(
-                                    "Wear of last charge session",
-                                    String.format(Locale.US, "%.2f%%", data.lastSessionWearPercent)
-                                )
-                            }
-                        )
+                        if (data.lastSessionWearPercent != null) {
+                            SpecRow(
+                                label = "Wear of last charge session",
+                                value = String.format(
+                                    Locale.US,
+                                    "%.2f%% · %s (Estimated)",
+                                    data.lastSessionWearPercent,
+                                    data.lastSessionSpanLabel
+                                ),
+                                testTag = "health_row_last_wear",
+                                onClick = {
+                                    copyValue(
+                                        "Wear of last charge session",
+                                        String.format(Locale.US, "%.2f%%", data.lastSessionWearPercent)
+                                    )
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -389,38 +364,40 @@ fun BatteryHealthScreen(
                     }
                 }
 
-                item(key = "health_calibration_note") {
-                    Panel(
-                        hue = colors.well,
-                        testTag = "battery_health_progress_panel"
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(spacing.md),
-                            verticalAlignment = Alignment.CenterVertically
+                if (data.remainingChargesForStable > 0) {
+                    item(key = "health_calibration_note") {
+                        Panel(
+                            hue = colors.well,
+                            testTag = "battery_health_progress_panel"
                         ) {
-                            ShapeTile(
-                                icon = Icons.Rounded.Schedule,
-                                shape = RubidiumShape.PILL,
-                                hue = accent,
-                                size = sizes.shapeTileSmall,
-                                contentDescription = null
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(spacing.xs)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(spacing.md),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "Needs ${data.remainingChargesForStable} more charges of at least ${data.minChargeSpanPercent}% for a stable estimate",
-                                    style = typography.panelTitle,
-                                    color = colors.ink,
-                                    modifier = Modifier.testTag("battery_health_progress_note")
+                                ShapeTile(
+                                    icon = Icons.Rounded.Schedule,
+                                    shape = RubidiumShape.PILL,
+                                    hue = accent,
+                                    size = sizes.shapeTileSmall,
+                                    contentDescription = null
                                 )
-                                Text(
-                                    text = "Longer continuous charge spans give the charge counter cleaner samples to narrow down capacity.",
-                                    style = typography.label,
-                                    color = colors.muted
-                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(spacing.xs)
+                                ) {
+                                    Text(
+                                        text = "Needs ${data.remainingChargesForStable} more charges of at least ${data.minChargeSpanPercent}% for a stable estimate",
+                                        style = typography.panelTitle,
+                                        color = colors.ink,
+                                        modifier = Modifier.testTag("battery_health_progress_note")
+                                    )
+                                    Text(
+                                        text = "Longer continuous charge spans give the charge counter cleaner samples to narrow down capacity.",
+                                        style = typography.label,
+                                        color = colors.muted
+                                    )
+                                }
                             }
                         }
                     }
@@ -431,6 +408,16 @@ fun BatteryHealthScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(spacing.sm)
                     ) {
+                        if (data.designCapacityMah == null) {
+                            InkButton(
+                                text = "Add rated capacity",
+                                testTag = "battery_health_add_capacity_btn",
+                                variant = InkButtonVariant.SIGNAL,
+                                hue = accent,
+                                onClick = { showRatedCapacityDialog = true },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                         InkButton(
                             text = "Open Battery statistics",
                             testTag = "battery_health_open_stats_btn",
@@ -450,6 +437,79 @@ fun BatteryHealthScreen(
                         )
                     }
                 }
+            }
+        }
+    }
+
+    if (showRatedCapacityDialog) {
+        var capacityText by remember { mutableStateOf("") }
+        var capacityError by remember { mutableStateOf<String?>(null) }
+        Dialog(
+            title = "Add rated capacity",
+            subtitle = "Enter the factory design capacity from your phone's spec sheet, in mAh. Health % is then estimated against it.",
+            onDismiss = { showRatedCapacityDialog = false },
+            confirmButton = {
+                InkButton(
+                    text = "Save",
+                    testTag = "battery_health_capacity_save",
+                    variant = InkButtonVariant.SIGNAL,
+                    hue = accent,
+                    onClick = {
+                        val value = capacityText.trim().toIntOrNull()
+                        if (value == null || !DesignCapacityResolver.isValidUserCapacity(value)) {
+                            capacityError = "Enter a capacity between 500 and 30,000 mAh"
+                            return@InkButton
+                        }
+                        viewModel.setRatedCapacityMah(value)
+                        showRatedCapacityDialog = false
+                        onShowSnackbar("Rated capacity saved: $value mAh")
+                    }
+                )
+            },
+            dismissButton = {
+                InkButton(
+                    text = "Cancel",
+                    testTag = "battery_health_capacity_cancel",
+                    variant = InkButtonVariant.QUIET,
+                    onClick = { showRatedCapacityDialog = false }
+                )
+            }
+        ) {
+            BasicTextField(
+                value = capacityText,
+                onValueChange = { input ->
+                    capacityText = input.filter { it.isDigit() }.take(5)
+                    capacityError = null
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                textStyle = typography.body.copy(color = colors.ink),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        width = 1.dp,
+                        color = if (capacityError != null) colors.danger else colors.plate,
+                        shape = RoundedCornerShape(RubidiumTheme.radii.inner)
+                    )
+                    .padding(spacing.md),
+                decorationBox = { innerTextField ->
+                    if (capacityText.isEmpty()) {
+                        Text(
+                            text = "e.g. 5000",
+                            style = typography.body,
+                            color = colors.muted
+                        )
+                    }
+                    innerTextField()
+                }
+            )
+            if (capacityError != null) {
+                Spacer(Modifier.height(spacing.sm))
+                Text(
+                    text = capacityError!!,
+                    style = typography.label,
+                    color = colors.danger
+                )
             }
         }
     }

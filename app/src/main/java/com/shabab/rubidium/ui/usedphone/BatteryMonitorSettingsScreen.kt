@@ -1,11 +1,8 @@
 package com.shabab.rubidium.ui.usedphone
 
-import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -30,6 +27,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -52,8 +50,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shabab.rubidium.data.model.ResourceState
+import com.shabab.rubidium.data.real.battery.monitor.MonitorPrefs
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.EmptyState
 import com.shabab.rubidium.ui.design.components.InkButton
@@ -77,7 +79,9 @@ import kotlinx.coroutines.delay
 fun BatteryMonitorSettingsScreen(
     onBack: () -> Unit,
     onShowSnackbar: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    batteryMonitorEnabled: Boolean = false,
+    viewModel: BatteryMonitorSettingsViewModel
 ) {
     val context = LocalContext.current
     val colors = RubidiumTheme.colors
@@ -96,8 +100,37 @@ fun BatteryMonitorSettingsScreen(
         screenState = ResourceState.Success(Unit)
     }
 
-    var config by remember { mutableStateOf(BatteryMonitorConfig()) }
-    val notificationGranted = remember(context) { isNotificationPermissionGranted(context) }
+    // W9.2 — the settings are persisted MonitorPrefs (ViewModel); the
+    // local config below is only the drag-in-progress scratch state,
+    // initialised once from the stored prefs and persisted on every
+    // settled change. The preview model is the exact MonitorFormatter
+    // output the service posts.
+    val prefs by viewModel.monitorPrefs.collectAsStateWithLifecycle()
+    val previewModel by viewModel.previewModel.collectAsStateWithLifecycle()
+    val needsPermission by viewModel.needsPermission.collectAsStateWithLifecycle()
+    val notificationGranted by viewModel.notificationGranted.collectAsStateWithLifecycle()
+    val batteryOptimizationIgnored by viewModel.batteryOptimizationIgnored.collectAsStateWithLifecycle()
+
+    var config by remember { mutableStateOf<BatteryMonitorConfig?>(null) }
+    LaunchedEffect(prefs) {
+        if (config == null) config = prefs.toBatteryMonitorConfig()
+    }
+    val cfg = config ?: prefs.toBatteryMonitorConfig()
+
+    // Returning from Settings (permission / battery optimization) must
+    // refresh both statuses — the user may have granted while away.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshPermissionStatus()
+                viewModel.refreshBatteryOptimizationStatus()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     var explainerAcknowledged by rememberSaveable { mutableStateOf(false) }
     var showExplainerSheet by rememberSaveable { mutableStateOf(false) }
 
@@ -115,7 +148,7 @@ fun BatteryMonitorSettingsScreen(
 
     InkLazyScaffold(
         title = "Battery Monitor",
-        overline = "Notification & shade layout · UI preview",
+        overline = "Notification & shade layout",
         plateHue = accent,
         titleTestTag = "battery_monitor_settings_title",
         includeDockClearance = false,
@@ -161,9 +194,45 @@ fun BatteryMonitorSettingsScreen(
                         },
                         onContinuePreview = {
                             explainerAcknowledged = true
-                            onShowSnackbar("Preview ready (no live notification posted yet)")
+                            onShowSnackbar("Preview ready")
                         }
                     )
+                }
+            }
+
+            // W9.2 — shown after the user tried to enable the monitor
+            // without the notification permission: the switch stays off
+            // until they allow it.
+            if (needsPermission) {
+                item(key = "monitor_needs_permission_banner") {
+                    Panel(testTag = "monitor_needs_permission_banner") {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(spacing.sm)
+                        ) {
+                            Text(
+                                text = "Notification permission is off",
+                                style = typography.panelTitle,
+                                color = colors.ink
+                            )
+                            Text(
+                                text = "The monitor can't post its notification until you allow notifications. In-app battery stats still work.",
+                                style = typography.label,
+                                color = colors.muted
+                            )
+                            InkButton(
+                                text = "Open notification settings",
+                                testTag = "monitor_needs_permission_open_settings_btn",
+                                variant = InkButtonVariant.SIGNAL,
+                                hue = accent,
+                                onClick = {
+                                    viewModel.dismissNeedsPermission()
+                                    openAppNotificationSettings(context, onShowSnackbar)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
                 }
             }
 
@@ -185,18 +254,22 @@ fun BatteryMonitorSettingsScreen(
                                 color = colors.ink
                             )
                             Text(
-                                text = "UI preview only — no background notification is posted yet.",
+                                text = "Posts an ongoing notification and records battery samples for drain stats.",
                                 style = typography.label,
                                 color = colors.muted
                             )
                         }
                         InkSwitch(
-                            checked = config.showNotification,
+                            checked = batteryMonitorEnabled,
                             onCheckedChange = { enabled ->
                                 if (enabled && !explainerAcknowledged) {
                                     showExplainerSheet = true
                                 } else {
-                                    config = config.copy(showNotification = enabled)
+                                    // W9.2: the ViewModel gates on
+                                    // POST_NOTIFICATIONS first — denied
+                                    // keeps the switch off + shows the
+                                    // banner above.
+                                    viewModel.onMasterToggle(enabled)
                                 }
                             },
                             onColor = accent,
@@ -208,9 +281,11 @@ fun BatteryMonitorSettingsScreen(
             }
 
             // Live notification preview (collapsed 1-line + expanded rows)
+            // — the exact MonitorFormatter output the service posts.
             item(key = "monitor_notification_preview") {
                 NotificationPreview(
-                    config = config,
+                    config = cfg.copy(showNotification = batteryMonitorEnabled),
+                    model = previewModel,
                     accent = accent
                 )
             }
@@ -245,7 +320,7 @@ fun BatteryMonitorSettingsScreen(
                 Panel(testTag = "monitor_content_switches_panel") {
                     SectionHeader(
                         title = "Notification content",
-                        actionLabel = "${config.enabledMetrics.size} active",
+                        actionLabel = "${cfg.enabledMetrics.size} active",
                         actionColor = accent
                     )
                     Spacer(Modifier.height(spacing.md))
@@ -254,7 +329,7 @@ fun BatteryMonitorSettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(spacing.md)
                     ) {
                         BatteryMonitorMetric.entries.forEach { metric ->
-                            val isChecked = metric in config.enabledMetrics
+                            val isChecked = metric in cfg.enabledMetrics
                             MonitorToggleRow(
                                 title = metric.label,
                                 subtitle = metric.sampleExpandedValue,
@@ -263,11 +338,12 @@ fun BatteryMonitorSettingsScreen(
                                 testTag = "monitor_switch_${metric.key}",
                                 onCheckedChange = { next ->
                                     val updated = if (next) {
-                                        config.enabledMetrics + metric
+                                        cfg.enabledMetrics + metric
                                     } else {
-                                        config.enabledMetrics - metric
+                                        cfg.enabledMetrics - metric
                                     }
-                                    config = config.copy(enabledMetrics = updated)
+                                    config = cfg.copy(enabledMetrics = updated)
+                                    viewModel.setEnabledMetrics(updated)
                                 }
                             )
                         }
@@ -275,7 +351,7 @@ fun BatteryMonitorSettingsScreen(
                 }
             }
 
-            if (config.enabledMetrics.isEmpty()) {
+            if (cfg.enabledMetrics.isEmpty()) {
                 item(key = "monitor_empty_metrics_notice") {
                     EmptyState(
                         title = "All content switches off",
@@ -283,13 +359,13 @@ fun BatteryMonitorSettingsScreen(
                         accentColor = accent,
                         actionLabel = "Restore defaults",
                         onAction = {
-                            config = config.copy(
-                                enabledMetrics = setOf(
-                                    BatteryMonitorMetric.ACTIVE_DRAIN,
-                                    BatteryMonitorMetric.IDLE_DRAIN,
-                                    BatteryMonitorMetric.SCREEN_ON
-                                )
+                            val defaults = setOf(
+                                BatteryMonitorMetric.ACTIVE_DRAIN,
+                                BatteryMonitorMetric.IDLE_DRAIN,
+                                BatteryMonitorMetric.SCREEN_ON
                             )
+                            config = cfg.copy(enabledMetrics = defaults)
+                            viewModel.setEnabledMetrics(defaults)
                         }
                     )
                 }
@@ -306,11 +382,11 @@ fun BatteryMonitorSettingsScreen(
 
             // Drag-to-reorder rows directly inside root LazyColumn (single scroll container)
             itemsIndexed(
-                items = config.compactOrder,
+                items = cfg.compactOrder,
                 key = { _, metric -> "compact_${metric.key}" }
             ) { index, metric ->
                 val isDragging = draggingMetric == metric
-                val isShown = metric in config.enabledMetrics
+                val isShown = metric in cfg.enabledMetrics
                 CompactOrderDragRow(
                     rank = index + 1,
                     metric = metric,
@@ -328,10 +404,10 @@ fun BatteryMonitorSettingsScreen(
                     },
                     onDragDelta = { deltaY ->
                         dragOffsetY += deltaY
-                        var currentIdx = config.compactOrder.indexOf(metric)
+                        var currentIdx = cfg.compactOrder.indexOf(metric)
                         if (currentIdx >= 0) {
                             var mutated = false
-                            val updated = config.compactOrder.toMutableList()
+                            val updated = cfg.compactOrder.toMutableList()
                             while (dragOffsetY > 0f && currentIdx < updated.lastIndex) {
                                 val nextKey = updated[currentIdx + 1]
                                 val nextH = (rowHeights[nextKey]?.toFloat() ?: defaultRowHeightPx)
@@ -361,13 +437,17 @@ fun BatteryMonitorSettingsScreen(
                                 }
                             }
                             if (mutated) {
-                                config = config.copy(compactOrder = updated)
+                                // Drag steps stay local (no DataStore
+                                // write per pixel); the order persists
+                                // on drag finish below.
+                                config = cfg.copy(compactOrder = updated)
                             }
                         }
                     },
                     onDragFinish = {
                         draggingMetric = null
                         dragOffsetY = 0f
+                        config?.let { viewModel.setCompactOrder(it.compactOrder) }
                     }
                 )
             }
@@ -377,14 +457,17 @@ fun BatteryMonitorSettingsScreen(
                 Panel(testTag = "monitor_interval_icon_panel") {
                     SectionHeader(
                         title = "Update interval",
-                        actionLabel = config.updateInterval.label,
+                        actionLabel = cfg.updateInterval.label,
                         actionColor = accent
                     )
                     Spacer(Modifier.height(spacing.sm))
                     Segmented(
                         options = intervalOptions,
-                        selected = config.updateInterval,
-                        onSelect = { config = config.copy(updateInterval = it) },
+                        selected = cfg.updateInterval,
+                        onSelect = {
+                            config = cfg.copy(updateInterval = it)
+                            viewModel.setInterval(it)
+                        },
                         testTagPrefix = "monitor_interval"
                     )
 
@@ -392,14 +475,17 @@ fun BatteryMonitorSettingsScreen(
 
                     SectionHeader(
                         title = "Status bar icon",
-                        actionLabel = config.statusBarIcon.previewBadge,
+                        actionLabel = cfg.statusBarIcon.previewBadge,
                         actionColor = accent
                     )
                     Spacer(Modifier.height(spacing.sm))
                     Segmented(
                         options = iconOptions,
-                        selected = config.statusBarIcon,
-                        onSelect = { config = config.copy(statusBarIcon = it) },
+                        selected = cfg.statusBarIcon,
+                        onSelect = {
+                            config = cfg.copy(statusBarIcon = it)
+                            viewModel.setStatusBarIcon(it)
+                        },
                         testTagPrefix = "monitor_status_icon"
                     )
                 }
@@ -420,21 +506,23 @@ fun BatteryMonitorSettingsScreen(
                         MonitorToggleRow(
                             title = "Show on lock screen",
                             subtitle = "Display live battery status while the device is locked",
-                            checked = config.showOnLockScreen,
+                            checked = cfg.showOnLockScreen,
                             accent = accent,
                             testTag = "monitor_switch_lock_screen",
                             onCheckedChange = {
-                                config = config.copy(showOnLockScreen = it)
+                                config = cfg.copy(showOnLockScreen = it)
+                                viewModel.setShowOnLock(it)
                             }
                         )
                         MonitorToggleRow(
                             title = "Start on boot",
                             subtitle = "Resume battery monitor automatically after restart",
-                            checked = config.startOnBoot,
+                            checked = cfg.startOnBoot,
                             accent = accent,
                             testTag = "monitor_switch_start_boot",
                             onCheckedChange = {
-                                config = config.copy(startOnBoot = it)
+                                config = cfg.copy(startOnBoot = it)
+                                viewModel.setStartOnBoot(it)
                             }
                         )
                     }
@@ -449,6 +537,23 @@ fun BatteryMonitorSettingsScreen(
                         onClick = { openBatteryOptimizationSettings(context, onShowSnackbar) },
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    // W9.2 — live status: whether Android is ignoring
+                    // battery optimizations for this app (no new
+                    // permission; refreshed on resume).
+                    batteryOptimizationIgnored?.let { ignored ->
+                        Spacer(Modifier.height(spacing.sm))
+                        Text(
+                            text = if (ignored) {
+                                "Battery optimization: Off — the monitor can run unrestricted"
+                            } else {
+                                "Battery optimization: On — Android may pause the monitor while idle"
+                            },
+                            style = typography.label,
+                            color = colors.muted,
+                            modifier = Modifier.testTag("monitor_battery_opt_status")
+                        )
+                    }
                 }
             }
         }
@@ -465,16 +570,18 @@ fun BatteryMonitorSettingsScreen(
                 permissionGranted = notificationGranted,
                 accent = accent,
                 onOpenNotificationSettings = {
+                    // W9.2: the sheet explains; it never enables the
+                    // monitor by itself (the master switch does that,
+                    // gated on the permission). Opening Settings and
+                    // returning re-checks the permission on resume.
                     explainerAcknowledged = true
                     showExplainerSheet = false
-                    config = config.copy(showNotification = true)
                     openAppNotificationSettings(context, onShowSnackbar)
                 },
                 onContinuePreview = {
                     explainerAcknowledged = true
                     showExplainerSheet = false
-                    config = config.copy(showNotification = true)
-                    onShowSnackbar("Notification preview enabled (UI only)")
+                    onShowSnackbar("Preview ready")
                 }
             )
         }
@@ -707,15 +814,33 @@ private fun CompactOrderDragRow(
     }
 }
 
-private fun isNotificationPermissionGranted(context: Context): Boolean {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.POST_NOTIFICATIONS
-        ) == PackageManager.PERMISSION_GRANTED
-    } else {
-        true
+/**
+ * W9.2 — stored [MonitorPrefs] → the screen's [BatteryMonitorConfig].
+ * Unknown keys are dropped; any known metric missing from the stored
+ * order is appended, so the drag list is always complete.
+ */
+private fun MonitorPrefs.toBatteryMonitorConfig(): BatteryMonitorConfig {
+    val ordered = lineOrder.mapNotNull { key ->
+        BatteryMonitorMetric.entries.find { it.key == key }
     }
+    val fullOrder = ordered + (BatteryMonitorMetric.entries - ordered.toSet())
+    val enabled = enabledLines.mapNotNull { key ->
+        BatteryMonitorMetric.entries.find { it.key == key }
+    }.toSet()
+    return BatteryMonitorConfig(
+        showNotification = true,
+        enabledMetrics = enabled,
+        compactOrder = fullOrder,
+        updateInterval = when (intervalSec) {
+            30 -> BatteryMonitorInterval.SEC_30
+            300 -> BatteryMonitorInterval.MIN_5
+            else -> BatteryMonitorInterval.MIN_1
+        },
+        statusBarIcon = runCatching { StatusBarIconChoice.valueOf(iconMode.name) }
+            .getOrDefault(StatusBarIconChoice.LEVEL),
+        showOnLockScreen = showOnLock,
+        startOnBoot = startOnBoot
+    )
 }
 
 private fun openAppNotificationSettings(

@@ -1,6 +1,8 @@
 package com.shabab.rubidium.ui.usedphone
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -20,13 +22,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.model.BatteryDailyLogEntry
 import com.shabab.rubidium.data.model.BatteryLogState
 import com.shabab.rubidium.data.model.ResourceState
@@ -46,9 +49,12 @@ import com.shabab.rubidium.ui.design.components.Panel
 import com.shabab.rubidium.ui.design.components.SectionHeader
 import com.shabab.rubidium.ui.design.components.ShapeTile
 import com.shabab.rubidium.ui.design.components.StateContainer
-import com.shabab.rubidium.ui.design.lab.copyLabTextToClipboard
 import com.shabab.rubidium.ui.design.shapes.RubidiumShape
+import java.io.IOException
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -73,18 +79,33 @@ fun BatteryLogScreen(
     }
 
     val currentLog = (state as? ResourceState.Success)?.data
-    val exportCsvAction: () -> Unit = {
-        currentLog?.let { log ->
-            val csv = viewModel.buildCsv(log)
-            copyLabTextToClipboard(context, "Battery Log CSV", csv, isSensitive = false)
-            ConditionReportExporter.shareBatteryLogCsv(context, csv)
-                .onSuccess { file ->
-                    onShowSnackbar("Exported ${file.name} (${log.entries.size} rows)")
+    // W9.6 — CSV export saves via the system file picker
+    // (CreateDocument), not a share sheet + clipboard copy. The CSV
+    // text still comes from the Battery log state (fake-backed until
+    // W10 builds the real repository over the Room daily rows).
+    val scope = rememberCoroutineScope()
+    val csvSaver = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val log = currentLog ?: return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(viewModel.buildCsv(log).toByteArray())
+                } ?: throw IOException("Could not open the picked file")
+                withContext(Dispatchers.Main) {
+                    onShowSnackbar("Exported ${log.entries.size} rows to CSV")
                 }
-                .onFailure {
-                    onShowSnackbar("Battery Log CSV copied to clipboard")
+            }.onFailure {
+                withContext(Dispatchers.Main) {
+                    onShowSnackbar("Could not save the CSV")
                 }
+            }
         }
+    }
+    val exportCsvAction: () -> Unit = {
+        if (currentLog != null) csvSaver.launch("battery-log.csv")
         Unit
     }
 
@@ -145,16 +166,14 @@ fun BatteryLogScreen(
                                 color = colors.muted
                             )
                             Numeral(
-                                text = "%,d".format(Locale.US, log.currentEstimatedCapacityMah),
+                                text = log.currentEstimatedCapacityMah
+                                    ?.let { "%,d".format(Locale.US, it) } ?: "—",
                                 unit = "mAh",
                                 size = NumeralSize.TITLE_32,
                                 color = colors.ink
                             )
                             Text(
-                                text = "Design: %,d mAh · Last: ${log.lastSnapshotLabel}".format(
-                                    Locale.US,
-                                    log.designCapacityMah
-                                ),
+                                text = "Design: ${log.designCapacityMah?.let { "%,d".format(Locale.US, it) } ?: "—"} mAh · Last: ${log.lastSnapshotLabel}",
                                 style = typography.label,
                                 color = colors.muted
                             )
@@ -303,7 +322,8 @@ private fun BatteryDailyLogCard(entry: BatteryDailyLogEntry) {
                 )
             }
             Text(
-                text = "%,d mAh (Est.)".format(Locale.US, entry.estimatedCapacityMah),
+                text = entry.estimatedCapacityMah
+                    ?.let { "%,d mAh (Est.)".format(Locale.US, it) } ?: "Capacity unknown",
                 style = typography.label,
                 color = colors.signalText
             )
@@ -323,11 +343,12 @@ private fun BatteryDailyLogCard(entry: BatteryDailyLogEntry) {
                 ),
                 DefinitionItem(
                     label = "Cycles added",
-                    value = "+${String.format(Locale.US, "%.2f", entry.cyclesAdded)}"
+                    value = entry.cyclesAdded
+                        ?.let { "+${String.format(Locale.US, "%.2f", it)}" } ?: "—"
                 ),
                 DefinitionItem(
                     label = "Min / Max temp",
-                    value = "${Formatters.formatCelsius(entry.minTempC)} / ${Formatters.formatCelsius(entry.maxTempC)}"
+                    value = "${entry.minTempC?.let { Formatters.formatCelsius(it) } ?: "—"} / ${entry.maxTempC?.let { Formatters.formatCelsius(it) } ?: "—"}"
                 )
             )
         )

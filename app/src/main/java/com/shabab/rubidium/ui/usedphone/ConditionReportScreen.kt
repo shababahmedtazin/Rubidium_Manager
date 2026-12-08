@@ -39,7 +39,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.model.BackGlassCondition
 import com.shabab.rubidium.data.model.BodyCondition
 import com.shabab.rubidium.data.model.ConditionExportFormat
@@ -251,7 +251,11 @@ private fun ConditionOverviewStep(
                     ),
                     DefinitionItem(
                         label = "Battery health",
-                        value = "${ov.batteryHealthPercent}% · ${ov.batteryCycles} cycles"
+                        value = if (ov.batteryHealthPercent != null) {
+                            "${ov.batteryHealthPercent}% · ${ov.batteryCycles?.let { "$it cycles" } ?: "cycles unknown"}"
+                        } else {
+                            "Unknown — needs a charge test"
+                        }
                     ),
                     DefinitionItem(
                         label = "Spec check",

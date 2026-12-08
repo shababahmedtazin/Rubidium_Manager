@@ -1,9 +1,12 @@
 package com.shabab.rubidium.ui.settings
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -13,12 +16,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
+import com.shabab.rubidium.R
+import com.shabab.rubidium.data.PermissionGrantAction
+import com.shabab.rubidium.data.PermissionRowState
 import com.shabab.rubidium.data.model.AppPermissionKind
 import com.shabab.rubidium.data.model.ResourceState
+import com.shabab.rubidium.data.real.work.WorkDebug
+import com.shabab.rubidium.data.real.work.WorkScheduler
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.Dialog
 import com.shabab.rubidium.ui.design.components.EmptyState
@@ -43,7 +52,56 @@ fun SettingsScreen(
     onRequestPermissionRationale: ((String) -> Unit)? = null
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val permissionRows by viewModel.permissionRows.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // W10.6 — refresh the live permission rows every time the user
+    // returns to Settings (e.g. from the system Settings screen):
+    // a revoke/grant made outside the app must show at once.
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) viewModel.refreshPermissions()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // W10.6 — runtime permissions are requested in-app; the result
+    // re-reads the live status (the dialog may have been denied).
+    val runtimeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { viewModel.refreshPermissions() }
+
+    // W10.6 — one Grant tap, routed by the row's action: runtime →
+    // the system dialog, special access / install-apps → the exact
+    // system screen (via the rationale explainer when one is wired).
+    val handleGrantRow: (PermissionRowState) -> Unit = { row ->
+        when (val action = row.grantAction) {
+            is PermissionGrantAction.RuntimeRequest ->
+                runtimeLauncher.launch(action.permissions.toTypedArray())
+            is PermissionGrantAction.SpecialSettings -> {
+                if (onRequestPermissionRationale != null) {
+                    onRequestPermissionRationale(action.kind.name)
+                } else {
+                    viewModel.grantIntent(action)?.let { context.startActivity(it) }
+                }
+            }
+            else -> viewModel.grantIntent(action)?.let { context.startActivity(it) }
+        }
+    }
+    val handleGrantAll: () -> Unit = {
+        val runtime = permissionRows
+            .filter { !it.granted }
+            .mapNotNull { (it.grantAction as? PermissionGrantAction.RuntimeRequest)?.permissions }
+            .flatten()
+        if (runtime.isNotEmpty()) runtimeLauncher.launch(runtime.toTypedArray())
+        if (permissionRows.any { !it.granted && it.grantAction !is PermissionGrantAction.RuntimeRequest }) {
+            onShowSnackbar("Special access still needs the system Settings screen — tap each row")
+        }
+        viewModel.refreshPermissions()
+    }
+
     val powerModePrefs = remember(context) { PowerModePrefs.get(context.applicationContext) }
     val powerUserModeEnabled by powerModePrefs.powerUserModeEnabled.collectAsStateWithLifecycle(
         initialValue = false,
@@ -156,6 +214,13 @@ fun SettingsScreen(
                     "Status bar icon",
                     "Drain metrics"
                 )
+                val showSpeedTestProvider = settingsMatches(
+                    trimmedQuery,
+                    "Speed test provider",
+                    "NDT7",
+                    "M-Lab",
+                    "Cloudflare"
+                )
                 val showPermissions = settingsMatches(
                     trimmedQuery,
                     "Permissions",
@@ -208,7 +273,10 @@ fun SettingsScreen(
                             onSaveDeviceNameOverride = viewModel::setDeviceNameOverride,
                             onSaveSystemUiOverride = viewModel::setSystemUiOverride,
                             onSaveImeis = viewModel::saveImeis,
-                            onClearImeis = viewModel::clearImeis
+                            onClearImeis = viewModel::clearImeis,
+                            lookupKeys = uiState.lookupKeys,
+                            onSaveLookupKeys = viewModel::saveLookupKeys,
+                            onClearLookupKeys = viewModel::clearLookupKeys
                         )
                     }
                 }
@@ -263,25 +331,25 @@ fun SettingsScreen(
                     }
                 }
 
+                if (showSpeedTestProvider) {
+                    item(key = "settings_speed_test_provider_section") {
+                        SpeedTestProviderSettingsSection(
+                            prefs = prefs,
+                            searchQuery = trimmedQuery,
+                            onSelectProvider = viewModel::setSpeedTestProviderId,
+                            onShowSnackbar = onShowSnackbar
+                        )
+                    }
+                }
+
                 if (showPermissions) {
                     item(key = "settings_permissions_section") {
                         PermissionsCenterCard(
                             prefs = prefs,
+                            rows = permissionRows,
                             searchQuery = trimmedQuery,
-                            onTogglePermission = { kind, currentlyGranted ->
-                                if (!currentlyGranted && onRequestPermissionRationale != null) {
-                                    onRequestPermissionRationale(kind.name)
-                                } else {
-                                    viewModel.togglePermission(kind, currentlyGranted)
-                                }
-                            },
-                            onGrantAll = {
-                                if (onRequestPermissionRationale != null) {
-                                    onRequestPermissionRationale("ALL")
-                                } else {
-                                    viewModel.grantAllPermissions()
-                                }
-                            }
+                            onGrantRow = handleGrantRow,
+                            onGrantAll = handleGrantAll
                         )
                     }
                 }
@@ -310,6 +378,33 @@ fun SettingsScreen(
                             onRequestResetTests = { viewModel.requestResetTests(true) },
                             simulatedAvailability = prefs.simulatedAvailability,
                             onSelectSimulatedAvailability = viewModel::setSimulatedAvailability,
+                            onDumpIdentity = viewModel::dumpIdentity,
+                            // W11.1 — debug-only "Run `id`" in the Shizuku
+                            // user service (Developer options, debug
+                            // builds only); result shows under the button.
+                            onRunShizukuId = viewModel::runShizukuId,
+                            shizukuIdResult = viewModel.shizukuIdResult.collectAsStateWithLifecycle().value,
+                            // W9.6 — "Run job now" enqueues a one-time run
+                            // of the same worker (gates still apply); the
+                            // result lands in logcat tag RubidiumWork.
+                            onRunScheduledJob = { job ->
+                                WorkScheduler.runNow(context.applicationContext, job)
+                                onShowSnackbar("${job.label} queued — watch logcat tag RubidiumWork")
+                            },
+                            onSeedExpiredTrash = {
+                                scope.launch {
+                                    val seeded = WorkDebug.seedExpiredTrashItem(
+                                        context.applicationContext
+                                    )
+                                    onShowSnackbar(
+                                        if (seeded) {
+                                            "Seeded an expired trash item (31 days old)"
+                                        } else {
+                                            "Could not seed an expired trash item"
+                                        }
+                                    )
+                                }
+                            },
                             onShowToast = onShowSnackbar
                         )
                     }

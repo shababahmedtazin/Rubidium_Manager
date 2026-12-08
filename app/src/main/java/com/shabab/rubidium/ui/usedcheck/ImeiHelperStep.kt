@@ -35,7 +35,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,17 +51,21 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.shabab.rubidium.data.model.ImeiCompareState
+import com.shabab.rubidium.data.real.imei.BlacklistStatus
 import com.shabab.rubidium.domain.extractImeiDigits
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.Chip
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
 import com.shabab.rubidium.ui.design.components.Panel
+import com.shabab.rubidium.ui.design.components.Sheet
 import com.shabab.rubidium.ui.design.components.SignalDot
 import com.shabab.rubidium.ui.design.lab.LabPill
 import com.shabab.rubidium.ui.design.modifiers.controlOutline
 import com.shabab.rubidium.ui.design.modifiers.inkPressable
 import com.shabab.rubidium.ui.design.modifiers.rememberInstrumentHaptic
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -70,6 +76,10 @@ internal fun ImeiHelperStep(
     onUpdateBoxImei: (String) -> Unit,
     onOpenCheckersSheet: () -> Unit,
     onShowMessage: (String) -> Unit,
+    onLookupModel: () -> Unit,
+    onSelectChecker: (String) -> Unit,
+    onSelectOfficialResult: (ImeiOfficialResult) -> Unit,
+    onRunBlacklistCheck: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -79,6 +89,7 @@ internal fun ImeiHelperStep(
     val sizes = RubidiumTheme.sizes
     val typography = RubidiumTheme.typography
     val triggerHaptic = rememberInstrumentHaptic()
+    val clipboardScope = rememberCoroutineScope()
 
     val savedDigits = remember(uiState.savedImei1) { extractImeiDigits(uiState.savedImei1) }
     val displayImei = when {
@@ -90,12 +101,27 @@ internal fun ImeiHelperStep(
     val luhnValid = remember(uiState.savedImei1) { ImeiCheckers.offlineLuhnValid(uiState.savedImei1) }
     val tacCode = remember(uiState.savedImei1) { ImeiCheckers.extractTac(uiState.savedImei1) }
 
-    var modelLookupStatusName by rememberSaveable { mutableStateOf<String?>(null) }
-    var modelLookupResultModel by rememberSaveable { mutableStateOf<String?>(null) }
-    var selectedOfficialResultName by rememberSaveable { mutableStateOf<String?>(null) }
+    // W10.3 — official checkers from the asset; the picker defaults
+    // to the SIM/locale country (Bangladesh when unknown), and the
+    // selected checker drives the card + the persisted result chips.
+    // W10.6 — the asset read is disk IO: it loads on Dispatchers.IO
+    // via produceState (the old remember() read it during composition,
+    // i.e. on the main thread — a StrictMode disk-read violation).
+    // Until it lands the card is hidden (selectedChecker == null).
+    val checkers by produceState(initialValue = emptyList<ImeiCheckerEntry>(), context) {
+        value = ImeiCheckers.loadCheckersAsync(context)
+    }
+    val defaultCheckerId = remember(checkers, context) {
+        ImeiCheckers.checkerForCountry(
+            checkers,
+            ImeiCheckers.resolveCheckerCountryIso(context)
+        )?.id ?: checkers.firstOrNull()?.id.orEmpty()
+    }
+    val selectedCheckerId = uiState.selectedCheckerId.ifBlank { defaultCheckerId }
+    val selectedChecker = checkers.firstOrNull { it.id == selectedCheckerId }
+        ?: checkers.firstOrNull()
 
-    val checkers = remember(context) { ImeiCheckers.loadCheckers(context) }
-    val primaryChecker = checkers.first()
+    var showBlacklistSheet by rememberSaveable { mutableStateOf(false) }
 
     val compareHue = when (uiState.imeiCompareState) {
         ImeiCompareState.MATCH -> colors.cleanHue
@@ -329,14 +355,16 @@ internal fun ImeiHelperStep(
             }
         }
 
-        // (d) "Does the IMEI match this model?"
+        // (d) "Does the IMEI match this model?" — W10.3 real offline
+        // TAC lookup (Osmocom CSV). The fake that echoed the phone's
+        // own model is gone. The comparison is against the phone
+        // this app runs on; the label below says so explicitly.
         Panel(
             hue = null,
             testTag = "used_check_imei_model_panel"
         ) {
-            val lookupStatus = modelLookupStatusName?.let { name ->
-                ImeiModelMatchStatus.entries.firstOrNull { it.name == name }
-            } ?: ImeiModelMatchStatus.UNKNOWN
+            val lookup = uiState.modelLookup
+            val lookupStatus = lookup.status
 
             val pillHue = when (lookupStatus) {
                 ImeiModelMatchStatus.MATCH -> colors.cleanHue
@@ -365,38 +393,84 @@ internal fun ImeiHelperStep(
 
             Spacer(Modifier.height(spacing.xs))
             Text(
-                text = modelLookupResultModel?.let {
-                    "Lookup result: $it · A wrong model can mean a cloned IMEI."
-                } ?: "Verify TAC model against this phone (a wrong model can mean a cloned IMEI).",
+                text = when {
+                    lookup.isLoading -> "Looking up the TAC in the offline database…"
+                    lookup.lookupDisplayName != null && lookupStatus == ImeiModelMatchStatus.MATCH ->
+                        "Lookup result: ${lookup.lookupDisplayName} — matches this phone."
+                    lookup.lookupDisplayName != null && lookupStatus == ImeiModelMatchStatus.DIFFERENT ->
+                        "Lookup result: ${lookup.lookupDisplayName}. A different model can mean a cloned or swapped IMEI."
+                    lookup.reasonLabel != null ->
+                        "Unknown — ${lookup.reasonLabel}. The TAC database does not cover every model; an Unknown result alone does not mean the phone is fake."
+                    else -> "Verify TAC model against this phone. A different model can mean a cloned or swapped IMEI."
+                },
                 style = typography.body,
                 color = colors.muted
             )
+            if (lookup.comparedPhoneLabel.isNotBlank()) {
+                Spacer(Modifier.height(spacing.xs))
+                Text(
+                    text = "Compared with ${lookup.comparedPhoneLabel} (the phone this app runs on).",
+                    style = typography.label,
+                    color = colors.muted
+                )
+            }
 
             Spacer(Modifier.height(spacing.md))
             InkButton(
-                text = "Look up model",
+                text = if (lookup.isLoading) "Looking up…" else "Look up model",
                 testTag = "used_check_lookup_model_btn",
                 variant = InkButtonVariant.QUIET,
                 icon = Icons.Rounded.Search,
+                enabled = !lookup.isLoading && uiState.savedImei1.isNotBlank(),
                 onClick = {
                     triggerHaptic(false)
-                    val res = ImeiCheckers.fakeLookupModel(
-                        rawImei = uiState.savedImei1,
-                        phoneModel = uiState.buyerReportDocument.marketingName
-                    )
-                    modelLookupStatusName = res.status.name
-                    modelLookupResultModel = res.imeiModel
-                    onShowMessage("Model check (offline): ${res.status.label}")
+                    onLookupModel()
                 },
                 modifier = Modifier.fillMaxWidth()
             )
+            if (uiState.savedImei1.isBlank()) {
+                Spacer(Modifier.height(spacing.xs))
+                Text(
+                    text = "Save an IMEI first to look up its model.",
+                    style = typography.label,
+                    color = colors.muted
+                )
+            }
         }
 
-        // (e) "Official checker" card driven by assets/imei_checkers.json (Bangladesh NEIR)
+        // (e) "Official checker" card driven by assets/imei_checkers.json.
+        // W10.3: country picker (SIM/locale default, Bangladesh first),
+        // domain-validated web method, clipboard auto-clear, and
+        // result chips persisted per IMEI (the app cannot read the
+        // NEIR SMS reply, so the chips are manual).
+        if (selectedChecker != null) {
         Panel(
             hue = null,
             testTag = "used_check_official_checker_panel"
         ) {
+            if (checkers.size > 1) {
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("used_check_country_picker"),
+                    horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(spacing.sm)
+                ) {
+                    checkers.forEach { entry ->
+                        Chip(
+                            label = entry.country,
+                            selected = entry.id == selectedChecker.id,
+                            selectedColor = colors.filesHue,
+                            testTag = "used_check_country_${entry.countryIso.ifBlank { entry.id }}",
+                            onClick = {
+                                triggerHaptic(false)
+                                onSelectChecker(entry.id)
+                            }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(spacing.sm))
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -410,13 +484,13 @@ internal fun ImeiHelperStep(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = primaryChecker.name,
+                        text = selectedChecker.name,
                         style = typography.panelTitle,
                         color = colors.ink
                     )
                 }
                 LabPill(
-                    text = primaryChecker.country,
+                    text = selectedChecker.country,
                     hue = colors.filesHue
                 )
             }
@@ -438,7 +512,7 @@ internal fun ImeiHelperStep(
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = primaryChecker.warning,
+                    text = selectedChecker.warning,
                     style = typography.label,
                     color = colors.ink,
                     modifier = Modifier.weight(1f)
@@ -448,7 +522,7 @@ internal fun ImeiHelperStep(
             Spacer(Modifier.height(spacing.md))
             val toolbarColor = colors.filesHue.toArgb()
             Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
-                primaryChecker.methods.forEach { method ->
+                selectedChecker.methods.forEach { method ->
                     val methodIcon = when (method.type) {
                         "sms" -> Icons.AutoMirrored.Rounded.Send
                         "ussd" -> Icons.Rounded.Call
@@ -468,8 +542,7 @@ internal fun ImeiHelperStep(
                             triggerHaptic(false)
                             when (method.type) {
                                 "sms" -> {
-                                    val imeiPart = savedDigits.ifEmpty { "<15-digit IMEI>" }
-                                    val smsBody = method.bodyTemplate.replace("{IMEI}", imeiPart)
+                                    val smsBody = ImeiCheckers.buildSmsBody(method, savedDigits)
                                     val ok = ImeiCheckers.openSmsComposer(context, method.target, smsBody)
                                     if (!ok) onShowMessage("No SMS app available")
                                 }
@@ -478,10 +551,22 @@ internal fun ImeiHelperStep(
                                     if (!ok) onShowMessage("No dialer app available")
                                 }
                                 "web" -> {
-                                    val copied = ImeiCheckers.copySensitiveImei(context, uiState.savedImei1)
-                                    if (copied) onShowMessage("IMEI copied — opening ${primaryChecker.officialDomain}")
-                                    val ok = ImeiCheckers.openCustomTab(context, method.target, toolbarColor)
-                                    if (!ok) onShowMessage("No browser available to open ${primaryChecker.officialDomain}")
+                                    if (!ImeiCheckers.isOfficialUrl(method.target, selectedChecker.officialDomain)) {
+                                        onShowMessage("Blocked: ${method.target} is not ${selectedChecker.officialDomain}")
+                                    } else {
+                                        val copied = ImeiCheckers.copySensitiveImei(context, uiState.savedImei1)
+                                        if (copied) {
+                                            onShowMessage("IMEI copied — opening ${selectedChecker.officialDomain}")
+                                            // Sensitive clip: auto-clear after 60 s,
+                                            // only if it still holds our IMEI clip.
+                                            clipboardScope.launch {
+                                                delay(60_000L)
+                                                ImeiCheckers.clearClipboardIfImei(context)
+                                            }
+                                        }
+                                        val ok = ImeiCheckers.openCustomTab(context, method.target, toolbarColor)
+                                        if (!ok) onShowMessage("No browser available to open ${selectedChecker.officialDomain}")
+                                    }
                                 }
                             }
                         },
@@ -505,7 +590,7 @@ internal fun ImeiHelperStep(
                 verticalArrangement = Arrangement.spacedBy(spacing.sm)
             ) {
                 ImeiOfficialResult.entries.forEach { option ->
-                    val selected = selectedOfficialResultName == option.name
+                    val selected = uiState.officialCheckerResult == option
                     val selectedColor = when (option) {
                         ImeiOfficialResult.VERIFIED -> colors.cleanHue
                         ImeiOfficialResult.NOT_REGISTERED -> colors.warn
@@ -519,10 +604,18 @@ internal fun ImeiHelperStep(
                         testTag = "used_check_official_result_${option.name.lowercase()}",
                         onClick = {
                             triggerHaptic(false)
-                            selectedOfficialResultName = option.name
+                            onSelectOfficialResult(option)
                         }
                     )
                 }
+            }
+            if (uiState.officialCheckerDateLabel != null && uiState.officialCheckerResult != null) {
+                Spacer(Modifier.height(spacing.xs))
+                Text(
+                    text = "Saved ${uiState.officialCheckerDateLabel} for this IMEI",
+                    style = typography.label,
+                    color = colors.muted
+                )
             }
 
             Spacer(Modifier.height(spacing.sm))
@@ -538,6 +631,136 @@ internal fun ImeiHelperStep(
                 },
                 modifier = Modifier.fillMaxWidth()
             )
+        }
+        }
+
+        // (f) W10.3 — optional paid blacklist check (IMEI.org, the
+        // user's own key). Disabled until a key is saved in
+        // Settings → Profile → IMEI → Lookup providers. Each check
+        // needs an explicit cost confirmation first.
+        Panel(
+            hue = null,
+            testTag = "used_check_blacklist_panel"
+        ) {
+            val blacklist = uiState.blacklistState
+            Text(
+                text = "Paid blacklist check",
+                style = typography.panelTitle,
+                color = colors.ink
+            )
+            Spacer(Modifier.height(spacing.xs))
+            if (!blacklist.hasKey) {
+                Text(
+                    text = "Needs your own IMEI.org API key — add it in Settings → Profile → IMEI → Lookup providers. Without a key this check stays off.",
+                    style = typography.body,
+                    color = colors.muted
+                )
+            } else {
+                val statusText = when (blacklist.status) {
+                    BlacklistStatus.CLEAN -> "Clean"
+                    BlacklistStatus.BLACKLISTED -> "Blacklisted"
+                    BlacklistStatus.UNKNOWN -> "Unknown"
+                    null -> "Not checked yet"
+                }
+                val statusHue = when (blacklist.status) {
+                    BlacklistStatus.CLEAN -> colors.cleanHue
+                    BlacklistStatus.BLACKLISTED -> colors.danger
+                    else -> colors.well
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(spacing.sm)
+                ) {
+                    LabPill(
+                        text = statusText,
+                        hue = statusHue,
+                        testTag = "used_check_blacklist_status_pill"
+                    )
+                    if (blacklist.checkedAtLabel != null) {
+                        Text(
+                            text = "Checked ${blacklist.checkedAtLabel}",
+                            style = typography.label,
+                            color = colors.muted
+                        )
+                    }
+                }
+                if (blacklist.reasonLabel != null && blacklist.status == BlacklistStatus.UNKNOWN) {
+                    Spacer(Modifier.height(spacing.xs))
+                    Text(
+                        text = blacklist.reasonLabel,
+                        style = typography.label,
+                        color = colors.muted
+                    )
+                }
+                if (blacklist.status == BlacklistStatus.CLEAN) {
+                    Spacer(Modifier.height(spacing.xs))
+                    Text(
+                        text = "Clean means not reported to the sources this service queries — not a guarantee the phone is clean.",
+                        style = typography.label,
+                        color = colors.muted
+                    )
+                }
+                Spacer(Modifier.height(spacing.md))
+                InkButton(
+                    text = if (blacklist.isChecking) "Checking…" else "Check blacklist (≈ \$0.01–0.06)",
+                    testTag = "used_check_blacklist_btn",
+                    variant = InkButtonVariant.QUIET,
+                    icon = Icons.Rounded.Search,
+                    enabled = !blacklist.isChecking && uiState.savedImei1.isNotBlank(),
+                    onClick = {
+                        triggerHaptic(false)
+                        showBlacklistSheet = true
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+
+    if (showBlacklistSheet) {
+        Sheet(
+            onDismiss = { showBlacklistSheet = false },
+            title = "Paid blacklist check",
+            subtitle = "IMEI.org · your own API key",
+            accentColor = colors.filesHue
+        ) {
+            Column(modifier = Modifier.testTag("used_check_blacklist_sheet")) {
+                Text(
+                    text = "≈ \$0.01–0.06 per check, billed by IMEI.org to your account balance.",
+                    style = typography.body,
+                    color = colors.ink
+                )
+                Spacer(Modifier.height(spacing.sm))
+                Text(
+                    text = "This sends your IMEI to IMEI.org. Only the parsed status (Clean / Blacklisted / Unknown) and the date are kept — never the full provider answer.",
+                    style = typography.body,
+                    color = colors.muted
+                )
+                Spacer(Modifier.height(spacing.gap))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(spacing.sm)
+                ) {
+                    InkButton(
+                        text = "Cancel",
+                        testTag = "used_check_blacklist_cancel_btn",
+                        variant = InkButtonVariant.QUIET,
+                        onClick = { showBlacklistSheet = false },
+                        modifier = Modifier.weight(1f)
+                    )
+                    InkButton(
+                        text = "Check — I understand",
+                        testTag = "used_check_blacklist_confirm_btn",
+                        variant = InkButtonVariant.SIGNAL,
+                        onClick = {
+                            showBlacklistSheet = false
+                            onRunBlacklistCheck()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
         }
     }
 }

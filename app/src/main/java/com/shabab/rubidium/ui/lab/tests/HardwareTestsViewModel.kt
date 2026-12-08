@@ -13,6 +13,7 @@ import com.shabab.rubidium.data.model.HardwareTestSuiteState
 import com.shabab.rubidium.data.model.LabModuleSpec
 import com.shabab.rubidium.data.model.ResourceState
 import com.shabab.rubidium.data.model.TestResult
+import com.shabab.rubidium.data.model.TestGroup
 import com.shabab.rubidium.data.model.TestStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -172,6 +173,66 @@ class HardwareTestsViewModel(
             isFullSuiteRun = false,
             preset = null,
             swipeMode = false
+        )
+    }
+
+    fun startSensorChain() {
+        // W4.2 — "Test all sensors": the supported sensor-group tests in
+        // catalog order, as a wizard. Unsupported sensors are auto-skipped
+        // (sensorQueueIds is built from supportedItems only); each step
+        // records its TestResult and the wizard summary shows the run.
+        val queue = suiteState.value.sensorQueueIds
+        _showPresetSheet.value = false
+        _showSummary.value = false
+        _showHistory.value = false
+        if (queue.isEmpty()) {
+            _showSummary.value = true
+            return
+        }
+        _session.value = TestWizardSession(
+            queueIds = queue,
+            currentIndex = 0,
+            recordedInRun = emptyList(),
+            isFullSuiteRun = false,
+            preset = null,
+            swipeMode = queue.size > 1 && _swipeModeEnabled.value
+        )
+    }
+
+    /**
+     * Start the queue of supported tests in one catalog [group].
+     * Deep-link entry for the Diagnose "Test one part" tiles — a
+     * tile opens the tests screen with its group's queue already
+     * running. Unsupported tests are dropped by
+     * [HardwareTestSuiteState.groupQueueIds].
+     */
+    fun startGroupQueue(group: TestGroup) {
+        startTestQueue(suiteState.value.groupQueueIds(group))
+    }
+
+    /**
+     * Start a queue from an explicit list of test ids (e.g. the
+     * Cameras tile: camera preview + flashlight, which no single
+     * catalog group covers). Unknown ids and unsupported tests are
+     * dropped by [HardwareTestSuiteState.testIdsQueue]; an empty
+     * queue shows the summary, mirroring [startSensorChain].
+     */
+    fun startTestQueue(testIds: List<String>) {
+        val queue = suiteState.value.testIdsQueue(testIds)
+        _showPresetSheet.value = false
+        _showSummary.value = false
+        _showHistory.value = false
+        if (queue.isEmpty()) {
+            _showSummary.value = true
+            return
+        }
+        _session.value = TestWizardSession(
+            queueIds = queue,
+            currentIndex = 0,
+            recordedInRun = emptyList(),
+            isFullSuiteRun = false,
+            preset = null,
+            swipeMode = queue.size > 1 && _swipeModeEnabled.value
         )
     }
 

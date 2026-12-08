@@ -17,12 +17,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.GetApp
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
+import com.shabab.rubidium.data.PermissionRowState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,7 +49,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
-import com.example.BuildConfig
+import com.shabab.rubidium.BuildConfig
 import com.shabab.rubidium.data.model.AppPermissionKind
 import com.shabab.rubidium.data.model.AppearanceMode
 import com.shabab.rubidium.data.model.DensityMode
@@ -53,6 +62,8 @@ import com.shabab.rubidium.data.model.SamplingRate
 import com.shabab.rubidium.data.model.SimulatedAvailability
 import com.shabab.rubidium.data.model.TemperatureUnit
 import com.shabab.rubidium.data.model.ThemePackIds
+import com.shabab.rubidium.data.real.deviceart.DeviceArtCatalog
+import com.shabab.rubidium.data.real.work.WorkScheduler
 import com.shabab.rubidium.ui.design.RefreshRateController
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.ambient.AmbientSpec
@@ -603,24 +614,86 @@ fun BatteryMonitorSettingsSection(
 }
 
 @Composable
+fun SpeedTestProviderSettingsSection(
+    prefs: InstrumentPreferences,
+    searchQuery: String,
+    onSelectProvider: (String) -> Unit,
+    onShowSnackbar: (String) -> Unit
+) {
+    val colors = RubidiumTheme.colors
+    val spacing = RubidiumTheme.spacing
+
+    if (!settingsMatches(
+            searchQuery,
+            "Speed test provider",
+            "NDT7",
+            "M-Lab",
+            "Cloudflare"
+        )
+    ) {
+        return
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(spacing.gap)) {
+        SectionHeader(
+            title = "Speed test provider",
+            actionLabel = if (prefs.speedTestProviderId == "cloudflare") "Cloudflare" else "M-Lab NDT7",
+            actionColor = colors.ink
+        )
+        Panel(
+            contentPadding = spacing.xs,
+            testTag = "settings_speed_test_provider_card"
+        ) {
+            ListRow(
+                title = "M-Lab NDT7",
+                subtitle = "Default · Measurement Lab",
+                icon = Icons.Rounded.QueryStats,
+                shape = RubidiumShape.GEM,
+                hue = colors.signal,
+                selected = prefs.speedTestProviderId == "ndt7",
+                testTag = "settings_speed_provider_ndt7",
+                onClick = { onSelectProvider("ndt7") }
+            )
+            ListRow(
+                title = "Cloudflare",
+                subtitle = "Unavailable — needs a Cloudflare account token",
+                icon = Icons.Rounded.QueryStats,
+                shape = RubidiumShape.GEM,
+                hue = colors.signal,
+                selected = false,
+                testTag = "settings_speed_provider_cloudflare",
+                onClick = {
+                    onShowSnackbar(
+                        "Cloudflare needs a Cloudflare account token — see docs/speedtest-providers.md"
+                    )
+                }
+            )
+        }
+    }
+}
+
+@Composable
 fun PermissionsCenterCard(
     prefs: InstrumentPreferences,
+    rows: List<PermissionRowState>,
     searchQuery: String = "",
-    onTogglePermission: (AppPermissionKind, Boolean) -> Unit,
+    onGrantRow: (PermissionRowState) -> Unit,
     onGrantAll: () -> Unit
 ) {
     val colors = RubidiumTheme.colors
     val spacing = RubidiumTheme.spacing
     val sectionAll = settingsMatches(searchQuery, "Permissions", "Permissions Center")
-    val matchingKinds = if (sectionAll) {
-        AppPermissionKind.entries
+    val matchingRows = if (sectionAll) {
+        rows
     } else {
-        AppPermissionKind.entries.filter { settingsMatches(searchQuery, it.title, it.description) }
+        rows.filter { settingsMatches(searchQuery, it.title, it.description) }
     }
-    if (matchingKinds.isEmpty()) return
+    if (matchingRows.isEmpty()) return
 
-    val grantedCount = AppPermissionKind.entries.count { prefs.isPermissionGranted(it) }
-    val allGranted = grantedCount == AppPermissionKind.entries.size
+    // W10.6 — status comes from the live rows (PermissionManager),
+    // never from the stored preference flags.
+    val grantedCount = rows.count { it.granted }
+    val allGranted = rows.isNotEmpty() && grantedCount == rows.size
 
     Column(
         modifier = Modifier
@@ -630,38 +703,88 @@ fun PermissionsCenterCard(
     ) {
         SectionHeader(
             title = "Permissions",
-            actionLabel = if (allGranted) "All active" else "Grant all ($grantedCount/${AppPermissionKind.entries.size})",
+            actionLabel = if (allGranted) "All active" else "Grant all ($grantedCount/${rows.size})",
             onActionClick = if (!allGranted) onGrantAll else null,
             actionColor = colors.ink
         )
         Spacer(Modifier.height(spacing.xs))
 
-        matchingKinds.forEach { kind ->
-            val granted = prefs.isPermissionGranted(kind)
-            val hue = permissionHue(kind)
-            val icon = permissionIcon(kind)
+        matchingRows.forEach { row ->
+            val granted = row.granted
+            val hue = permissionRowHue(row)
+            val icon = permissionRowIcon(row)
 
             ListRow(
-                title = kind.title,
-                subtitle = kind.description,
+                title = row.title,
+                subtitle = row.description,
                 icon = icon,
-                shape = permissionShape(kind),
+                shape = permissionRowShape(row),
                 hue = hue,
-                testTag = "settings_perm_${kind.name.lowercase()}",
-                onClick = { onTogglePermission(kind, granted) },
+                testTag = "settings_perm_${row.id}",
+                onClick = { if (!granted) onGrantRow(row) },
                 trailingContent = {
                     SignalDot(color = if (granted) colors.cleanHue else colors.warn)
                     Spacer(Modifier.width(spacing.sm))
                     Chip(
-                        label = if (granted) "Granted" else "Grant",
+                        label = if (granted) "Granted" else row.grantLabel,
                         selected = granted,
-                        testTag = "settings_perm_chip_${kind.name.lowercase()}",
-                        onClick = { onTogglePermission(kind, granted) }
+                        testTag = "settings_perm_chip_${row.id}",
+                        onClick = { if (!granted) onGrantRow(row) }
                     )
                 }
             )
         }
     }
+}
+
+/** W10.6 — row visuals by id; the four special rows reuse the old kind mapping. */
+// Called only from @Composable contexts (Settings rows, onboarding
+// permission rows), so reading the composable RubidiumTheme getters
+// here is legal.
+@Composable
+fun permissionRowHue(row: PermissionRowState): Color = when (row.id) {
+    "special_usage_access" -> RubidiumTheme.colors.appsHue
+    "special_all_files" -> RubidiumTheme.colors.filesHue
+    "special_notifications" -> RubidiumTheme.colors.cleanHue
+    "special_write_settings" -> RubidiumTheme.colors.hardwareHue
+    "runtime_location" -> RubidiumTheme.colors.appsHue
+    "runtime_nearby_wifi" -> RubidiumTheme.colors.filesHue
+    "runtime_bluetooth" -> RubidiumTheme.colors.appsHue
+    "runtime_phone_state" -> RubidiumTheme.colors.hardwareHue
+    "runtime_camera" -> RubidiumTheme.colors.hardwareHue
+    "runtime_microphone" -> RubidiumTheme.colors.hardwareHue
+    "runtime_activity_recognition" -> RubidiumTheme.colors.cleanHue
+    else -> RubidiumTheme.colors.appsHue
+}
+
+fun permissionRowShape(row: PermissionRowState): RubidiumShape = when (row.id) {
+    "special_usage_access" -> RubidiumShape.FLOWER
+    "special_all_files" -> RubidiumShape.CLOVER_4
+    "special_notifications" -> RubidiumShape.COOKIE_9
+    "special_write_settings" -> RubidiumShape.SUNNY
+    "runtime_location" -> RubidiumShape.FLOWER
+    "runtime_nearby_wifi" -> RubidiumShape.CLOVER_4
+    "runtime_bluetooth" -> RubidiumShape.COOKIE_9
+    "runtime_phone_state" -> RubidiumShape.SUNNY
+    "runtime_camera" -> RubidiumShape.BURST
+    "runtime_microphone" -> RubidiumShape.GEM
+    "runtime_activity_recognition" -> RubidiumShape.PENTAGON
+    else -> RubidiumShape.PILL
+}
+
+fun permissionRowIcon(row: PermissionRowState): ImageVector = when (row.id) {
+    "special_usage_access" -> Icons.Rounded.QueryStats
+    "special_all_files" -> Icons.Rounded.FolderOpen
+    "special_notifications" -> Icons.Rounded.NotificationsActive
+    "special_write_settings" -> Icons.Rounded.Tune
+    "runtime_location" -> Icons.Rounded.LocationOn
+    "runtime_nearby_wifi" -> Icons.Rounded.Wifi
+    "runtime_bluetooth" -> Icons.Rounded.Bluetooth
+    "runtime_phone_state" -> Icons.Rounded.PhoneAndroid
+    "runtime_camera" -> Icons.Rounded.CameraAlt
+    "runtime_microphone" -> Icons.Rounded.Mic
+    "runtime_activity_recognition" -> Icons.Rounded.DirectionsWalk
+    else -> Icons.Rounded.GetApp
 }
 
 @Composable
@@ -725,6 +848,13 @@ fun AboutInstrumentCard(
     onRequestResetTests: (() -> Unit)? = null,
     simulatedAvailability: SimulatedAvailability = SimulatedAvailability.AVAILABLE,
     onSelectSimulatedAvailability: ((SimulatedAvailability) -> Unit)? = null,
+    onDumpIdentity: (() -> Unit)? = null,
+    onRunScheduledJob: ((WorkScheduler.ScheduledJob) -> Unit)? = null,
+    onSeedExpiredTrash: (() -> Unit)? = null,
+    // W11.1 — debug-only "Run `id`" (Shizuku user service); the row is
+    // only rendered when BuildConfig.DEBUG (see below).
+    onRunShizukuId: (() -> Unit)? = null,
+    shizukuIdResult: String? = null,
     onShowToast: ((String) -> Unit)? = null
 ) {
     val colors = RubidiumTheme.colors
@@ -732,10 +862,16 @@ fun AboutInstrumentCard(
     val spacing = RubidiumTheme.spacing
     val sizes = RubidiumTheme.sizes
     val typography = RubidiumTheme.typography
+    val context = LocalContext.current
+
+    // W10.5 — device-art catalog for the Licenses block below.
+    // Loaded unconditionally (one small JSON read); remember() must
+    // not sit inside the showBuildInfo branch.
+    val deviceArtEntries = remember(context) { DeviceArtCatalog.load(context) }
 
     val sectionAll = settingsMatches(searchQuery, "About")
     val showBuildInfo = sectionAll || settingsMatches(searchQuery, "Build", "Version", "Rubidium")
-    val showDevOptions = sectionAll || settingsMatches(searchQuery, "Developer options", "Simulate availability")
+    val showDevOptions = sectionAll || settingsMatches(searchQuery, "Developer options", "Simulate availability", "Dump identity")
     val showOnboarding = sectionAll || settingsMatches(searchQuery, "Onboarding")
     val showDesignLab = sectionAll || settingsMatches(searchQuery, "Design Lab")
     val showResetTests = sectionAll || settingsMatches(searchQuery, "Reset test results")
@@ -806,6 +942,45 @@ fun AboutInstrumentCard(
                         )
                     }
                 }
+
+                // W10.3 — Licenses & data sources (Osmocom TAC
+                // database attribution, CC-BY-SA 3.0).
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = spacing.sm)
+                        .testTag("settings_about_licenses"),
+                    verticalArrangement = Arrangement.spacedBy(spacing.xs)
+                ) {
+                    Text(
+                        text = "Licenses & data sources",
+                        style = typography.label,
+                        color = colors.muted
+                    )
+                    Text(
+                        text = "TAC model data: Osmocom TAC Database, CC-BY-SA 3.0 (c) Harald Welte 2016 — tacdb.osmocom.org — 22,524 entries, downloaded 6 Dec 2026. Model lookups run on-device against this file; only the 8-digit TAC is ever used as a lookup key, and no online TAC provider is enabled.",
+                        style = typography.label,
+                        color = colors.muted
+                    )
+                    // W10.5 — device-art attributions from devices.json.
+                    // Entries with no image yet say so plainly; nothing
+                    // here claims a bundled image that does not exist.
+                    for (entry in deviceArtEntries) {
+                        Text(
+                            text = buildString {
+                                append("Device art: ${entry.marketingName.ifBlank { entry.models.joinToString(", ") }}")
+                                if (entry.models.isNotEmpty()) append(" (${entry.models.joinToString(", ")})")
+                                append(if (entry.hasAnyArt()) " — bundled image" else " — no image bundled yet")
+                                if (entry.source.isNotBlank()) append("; source: ${entry.source}")
+                                if (entry.license.isNotBlank()) append("; license: ${entry.license}")
+                                if (entry.attribution.isNotBlank()) append("; ${entry.attribution}")
+                                append(if (entry.verified) "; verified" else "; not verified")
+                            },
+                            style = typography.label,
+                            color = colors.muted
+                        )
+                    }
+                }
             }
 
             AnimatedVisibility(visible = devOptionsUnlocked && onSelectSimulatedAvailability != null && showDevOptions) {
@@ -832,6 +1007,92 @@ fun AboutInstrumentCard(
                             selected = simulatedAvailability,
                             onSelect = onSelectSimulatedAvailability,
                             testTagPrefix = "settings_sim_avail"
+                        )
+                    }
+                    // W2.4 — "Dump identity" debug action. Writes
+                    // identity-dump.json (no IMEI/serial) to the app
+                    // files dir; pull with adb run-as. Kept by default.
+                    if (onDumpIdentity != null) {
+                        Spacer(Modifier.height(spacing.sm))
+                        InkButton(
+                            text = "Dump identity",
+                            testTag = "settings_dump_identity_btn",
+                            variant = InkButtonVariant.QUIET,
+                            hue = colors.hardwareHue,
+                            onClick = onDumpIdentity,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "Writes identity-dump.json (no IMEI/serial) to the app files dir — pull with adb run-as",
+                            style = typography.label,
+                            color = colors.muted
+                        )
+                    }
+                    // W11.1 — debug-only "Run `id`" in the Shizuku
+                    // user service (W11.1 acceptance check 3). Debug
+                    // builds only; release builds never see the row.
+                    if (onRunShizukuId != null && BuildConfig.DEBUG) {
+                        Spacer(Modifier.height(spacing.sm))
+                        InkButton(
+                            text = "Run `id` (Shizuku)",
+                            testTag = "settings_run_shizuku_id_btn",
+                            variant = InkButtonVariant.QUIET,
+                            hue = colors.hardwareHue,
+                            onClick = onRunShizukuId,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = shizukuIdResult
+                                ?: "Runs `id` in the Shizuku user service — expect uid=2000(shell) or 0(root). Debug builds only.",
+                            style = typography.label,
+                            color = colors.muted
+                        )
+                    }
+                    // W9.6 — "Run job now" for each scheduled job, plus
+                    // the expired-trash seeder the purge check needs.
+                    // Each run logs its last run + result to logcat tag
+                    // RubidiumWork.
+                    if (onRunScheduledJob != null) {
+                        Spacer(Modifier.height(spacing.gap))
+                        SectionHeader(
+                            title = "Scheduled jobs",
+                            actionLabel = "WorkManager",
+                            actionColor = colors.hardwareHue
+                        )
+                        Text(
+                            text = "Each run logs its result to logcat tag RubidiumWork.",
+                            style = typography.label,
+                            color = colors.muted
+                        )
+                        Spacer(Modifier.height(spacing.sm))
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                            verticalArrangement = Arrangement.spacedBy(spacing.sm)
+                        ) {
+                            for (job in WorkScheduler.ScheduledJob.entries) {
+                                InkButton(
+                                    text = "Run ${job.label}",
+                                    testTag = "settings_run_job_${job.uniqueName}_btn",
+                                    variant = InkButtonVariant.QUIET,
+                                    hue = colors.hardwareHue,
+                                    onClick = { onRunScheduledJob(job) }
+                                )
+                            }
+                            if (onSeedExpiredTrash != null) {
+                                InkButton(
+                                    text = "Seed expired trash item",
+                                    testTag = "settings_seed_expired_trash_btn",
+                                    variant = InkButtonVariant.QUIET,
+                                    hue = colors.hardwareHue,
+                                    onClick = onSeedExpiredTrash
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Seed writes a trash item deleted 31 days ago, so the next trash-purge run has something to remove.",
+                            style = typography.label,
+                            color = colors.muted
                         )
                     }
                 }
