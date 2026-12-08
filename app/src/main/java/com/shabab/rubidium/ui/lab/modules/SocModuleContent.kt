@@ -568,7 +568,11 @@ private fun LazyListScope.socGpuItems(
                 label = "GPU frequency",
                 valueText = "${gpu.currentFreqMhz}",
                 unit = "MHz",
-                history = listOf(420f, 480f, 510f, gpu.currentFreqMhz.toFloat()),
+                // W3.3 — real rolling history once samples exist; the
+                // seeds only cover fake mode (no history in the model).
+                history = gpu.freqHistory60s.ifEmpty {
+                    listOf(420f, 480f, 510f, gpu.currentFreqMhz.toFloat())
+                },
                 accentColor = colors.hardwareHue,
                 availability = soc.availability,
                 isLimitedAffected = true,
@@ -581,7 +585,9 @@ private fun LazyListScope.socGpuItems(
                 label = "GPU load",
                 valueText = "${gpu.loadPercent.roundToInt()}",
                 unit = "%",
-                history = listOf(22f, 29f, 25f, gpu.loadPercent),
+                history = gpu.loadHistory60s.ifEmpty {
+                    listOf(22f, 29f, 25f, gpu.loadPercent)
+                },
                 accentColor = colors.hardwareHue,
                 availability = soc.availability,
                 isLimitedAffected = true,
@@ -667,7 +673,7 @@ private fun LazyListScope.socGpuItems(
         }
         ExpandRow(
             title = "Extensions (${gpu.extensions.size})",
-            subtitle = "Searchable Vulkan & OpenGL ES extensions",
+            subtitle = "Searchable OpenGL ES extensions",
             initialExpanded = false,
             testTag = "soc_gpu_extensions_expand"
         ) {
@@ -957,7 +963,9 @@ fun CoreDetailSheet(
                 ),
                 DefinitionItem("Min frequency", "${core.minMhz} MHz"),
                 DefinitionItem("Max frequency", "${core.maxMhz} MHz"),
-                DefinitionItem("Load", "${core.loadPercent.roundToInt()}%")
+                // W3.1 — this is the frequency load estimate (current ÷
+                // max), not a system load %; label it as such.
+                DefinitionItem("Freq. load (est.)", "${core.loadPercent.roundToInt()}%")
             )
         )
 

@@ -87,6 +87,7 @@ private fun cameraSupportHue(level: Camera2SupportLevel): Color {
         Camera2SupportLevel.FULL -> colors.appsHue
         Camera2SupportLevel.LIMITED -> colors.filesHue
         Camera2SupportLevel.LEGACY -> colors.warn
+        Camera2SupportLevel.EXTERNAL -> colors.filesHue
     }
 }
 
@@ -207,7 +208,7 @@ fun LazyListScope.cameraModuleItems(
                         Text(
                             text = when {
                                 !lens.hasTorchHardware -> "Front lens has no LED torch"
-                                flashlightOn -> "Rear torch active (Simulated)"
+                                flashlightOn -> "Rear torch active"
                                 else -> "Tap to pulse rear LED torch"
                             },
                             style = typography.label,

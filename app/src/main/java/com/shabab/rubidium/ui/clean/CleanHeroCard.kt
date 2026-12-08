@@ -61,7 +61,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.core.view.WindowCompat
 import androidx.graphics.shapes.toPath
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.model.CleanPhase
 import com.shabab.rubidium.data.model.CleanSummary
 import com.shabab.rubidium.data.model.CleanUndoToken
@@ -242,6 +242,7 @@ fun CleanCelebrationFullScreen(
     onShare: (Long) -> Unit,
     onDone: () -> Unit,
     onActionSuggestion: (SmartCleanSuggestion) -> Unit,
+    onEmptyTrash: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onDone)
@@ -436,14 +437,28 @@ fun CleanCelebrationFullScreen(
 
                     Spacer(Modifier.height(spacing.gap))
                     Text(
-                        text = "${Formatters.formatBytes(shownBytes)} freed",
+                        text = "${Formatters.formatBytes(shownBytes)} freed" +
+                            if (summary.freedMeasured) " (measured)" else "",
                         style = typography.display,
                         color = fg,
                         textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(spacing.sm))
                     Text(
-                        text = "Estimated temporary files moved to 30-day trash.",
+                        // W8.4 — the old line claimed everything went to the
+                        // 30-day trash. Low-risk files are permanently
+                        // deleted 10 s after the clean (undo until then);
+                        // only APKs and old files stay in trash.
+                        text = when {
+                            summary.freedMeasured && summary.trashHeldBytes > 0L ->
+                                "Measured freed space. APKs and old files stay in trash for 30 days."
+                            summary.freedMeasured ->
+                                "Measured freed space — low-risk files permanently deleted."
+                            summary.trashHeldBytes > 0L ->
+                                "Low-risk files will be permanently deleted in 10 seconds — undo is available until then. APKs and old files stay in trash for 30 days."
+                            else ->
+                                "Low-risk files will be permanently deleted in 10 seconds — undo is available until then."
+                        },
                         style = typography.body,
                         color = fgSubtle,
                         textAlign = TextAlign.Center
@@ -502,25 +517,68 @@ fun CleanCelebrationFullScreen(
                             hue = accent
                         )
                         Spacer(Modifier.height(spacing.md))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Moved to trash · 30 days",
-                                style = typography.label,
-                                color = colors.muted,
-                                modifier = Modifier.weight(1f)
-                            )
-                            InkButton(
-                                text = "Undo",
-                                testTag = "clean_success_undo_btn",
-                                variant = InkButtonVariant.TEXT,
-                                hue = colors.signal,
-                                compact = true,
-                                onClick = { onUndo(summary.undoToken) }
-                            )
+                        if (summary.trashHeldBytes > 0L) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "In trash · 30 days",
+                                    style = typography.label,
+                                    color = colors.muted,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = Formatters.formatBytes(summary.trashHeldBytes),
+                                    style = typography.panelTitle,
+                                    color = colors.ink
+                                )
+                            }
+                            Spacer(Modifier.height(spacing.sm))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                InkButton(
+                                    text = "Empty trash now",
+                                    testTag = "clean_success_empty_trash_btn",
+                                    variant = InkButtonVariant.TEXT,
+                                    hue = colors.signal,
+                                    compact = true,
+                                    onClick = onEmptyTrash
+                                )
+                                InkButton(
+                                    text = "Undo",
+                                    testTag = "clean_success_undo_btn",
+                                    variant = InkButtonVariant.TEXT,
+                                    hue = colors.signal,
+                                    compact = true,
+                                    onClick = { onUndo(summary.undoToken) }
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Nothing held in trash",
+                                    style = typography.label,
+                                    color = colors.muted,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                InkButton(
+                                    text = "Undo",
+                                    testTag = "clean_success_undo_btn",
+                                    variant = InkButtonVariant.TEXT,
+                                    hue = colors.signal,
+                                    compact = true,
+                                    onClick = { onUndo(summary.undoToken) }
+                                )
+                            }
                         }
                     }
 

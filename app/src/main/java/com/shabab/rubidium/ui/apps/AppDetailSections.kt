@@ -240,7 +240,8 @@ internal fun AppPermissionsSection(
 @Composable
 internal fun AppStorageSection(
     app: AppRecord,
-    onClearCache: () -> Unit,
+    usageAccessGranted: Boolean,
+    onOpenAppInfo: () -> Unit,
     onOpenInfo: (String, String) -> Unit
 ) {
     val colors = RubidiumTheme.colors
@@ -251,6 +252,8 @@ internal fun AppStorageSection(
     val dataFrac = app.dataSizeBytes / total
     val cacheFrac = app.cacheSizeBytes / total
 
+    // W7.3 — with usage access the sizes are real (StorageStatsManager);
+    // without it only the APK size is known and the rest are 0.
     val limitedExplain = "Android hides per-app data and cache breakdowns unless Usage Access is granted; values shown are package estimates."
 
     Column(verticalArrangement = Arrangement.spacedBy(spacing.gap)) {
@@ -261,16 +264,22 @@ internal fun AppStorageSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 SectionHeader(
-                    title = "Storage Breakdown (Estimated)",
+                    title = if (usageAccessGranted) {
+                        "Storage Breakdown"
+                    } else {
+                        "Storage Breakdown (Estimated)"
+                    },
                     actionLabel = Formatters.formatBytes(app.totalSizeBytes),
                     actionColor = colors.appsHue,
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(Modifier.width(spacing.sm))
-                LabLimitedBadge(
-                    testTag = "app_storage_limited_badge",
-                    onClick = { onOpenInfo("App storage breakdown (Limited)", limitedExplain) }
-                )
+                if (!usageAccessGranted) {
+                    LabLimitedBadge(
+                        testTag = "app_storage_limited_badge",
+                        onClick = { onOpenInfo("App storage breakdown (Limited)", limitedExplain) }
+                    )
+                }
             }
             Spacer(Modifier.height(spacing.gap))
             SegBar(
@@ -300,23 +309,31 @@ internal fun AppStorageSection(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SignalDot(color = colors.cleanHue)
                     Spacer(Modifier.width(spacing.xs))
-                    Text(text = "Cache (Estimated)", style = typography.label, color = colors.muted)
+                    Text(
+                        text = if (usageAccessGranted) "Cache" else "Cache (Estimated)",
+                        style = typography.label,
+                        color = colors.muted
+                    )
                 }
             }
             Spacer(Modifier.height(spacing.cardPadding))
+            // W7.3 — Android won't let apps clear another app's cache; the
+            // button deep-links to the system's App info instead.
             InkButton(
-                text = if (app.cacheSizeBytes > 0L) {
-                    "Clear estimated cache (${Formatters.formatBytes(app.cacheSizeBytes)})"
-                } else {
-                    "Cache cleared"
-                },
+                text = "Open App info to clear cache",
                 testTag = "app_clear_cache_btn",
                 variant = InkButtonVariant.SIGNAL,
                 icon = Icons.Rounded.CleaningServices,
                 hue = colors.cleanHue,
                 enabled = app.cacheSizeBytes > 0L,
-                onClick = onClearCache,
+                onClick = onOpenAppInfo,
                 modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(spacing.sm))
+            Text(
+                text = "Android won't let apps clear another app's cache — clear it in the system's App info.",
+                style = typography.label,
+                color = colors.muted
             )
         }
 
@@ -328,12 +345,12 @@ internal fun AppStorageSection(
                     testTag = "app_storage_apk"
                 ),
                 DefinitionItem(
-                    label = "Data (Estimated)",
+                    label = if (usageAccessGranted) "Data" else "Data (Estimated)",
                     value = Formatters.formatBytes(app.dataSizeBytes),
                     testTag = "app_storage_data"
                 ),
                 DefinitionItem(
-                    label = "Cache (Estimated)",
+                    label = if (usageAccessGranted) "Cache" else "Cache (Estimated)",
                     value = Formatters.formatBytes(app.cacheSizeBytes),
                     testTag = "app_storage_cache"
                 )

@@ -18,6 +18,7 @@ import com.shabab.rubidium.data.PreferencesRepository
 import com.shabab.rubidium.data.RealDeviceIdentityRepository
 import com.shabab.rubidium.data.fake.FakeLabCatalog
 import com.shabab.rubidium.data.model.BatteryChargerType
+import com.shabab.rubidium.data.model.BatteryHealthSnapshot
 import com.shabab.rubidium.data.model.BatteryTelemetry
 import com.shabab.rubidium.data.model.DeviceInfoSnapshot
 import com.shabab.rubidium.data.model.DeviceInfoTab
@@ -31,6 +32,8 @@ import com.shabab.rubidium.data.model.ResourceState
 import com.shabab.rubidium.data.model.SensorRate
 import com.shabab.rubidium.data.model.SensorReading
 import com.shabab.rubidium.data.model.SensorTestStatus
+import com.shabab.rubidium.data.model.SystemBrightnessState
+import com.shabab.rubidium.data.real.battery.health.RealBatteryHealthRepository
 import com.shabab.rubidium.domain.Formatters
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -361,7 +364,8 @@ class DeviceInfoViewModel(
 
 class BatteryViewModel(
     private val hardwareRepository: HardwareRepository,
-    private val preferencesRepository: PreferencesRepository? = null
+    private val preferencesRepository: PreferencesRepository? = null,
+    private val healthRepository: RealBatteryHealthRepository? = null
 ) : ViewModel() {
     private val refreshTrigger = MutableStateFlow(0)
     private val _isPaused = MutableStateFlow(false)
@@ -369,14 +373,23 @@ class BatteryViewModel(
 
     private var forceNextUpdate = true
 
-    val availabilityState: StateFlow<LabAvailability> =
-        (preferencesRepository?.preferences ?: flowOf(InstrumentPreferences()))
-            .map { prefs -> FakeLabCatalog.resolveAvailability("battery", prefs.simulatedAvailability) }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000L),
-                initialValue = LabAvailability.Available
-            )
+    /**
+     * W9.3 — session-estimated health for the module's Health rows
+     * (same repository instance the Health screen uses). Null while
+     * no health repository is wired; the screen then falls back to the
+     * sysfs telemetry values.
+     */
+    val healthState: StateFlow<ResourceState<BatteryHealthSnapshot>?> =
+        if (healthRepository != null) {
+            healthRepository.observeBatteryHealth()
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.WhileSubscribed(5000L),
+                    initialValue = ResourceState.Loading
+                )
+        } else {
+            MutableStateFlow(null)
+        }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val telemetryState: StateFlow<ResourceState<BatteryTelemetry>> = refreshTrigger.flatMapLatest {
@@ -393,6 +406,36 @@ class BatteryViewModel(
         started = SharingStarted.WhileSubscribed(5000L),
         initialValue = ResourceState.Loading
     )
+
+    /**
+     * Slice 0 step 4 — availability is the simulated availability COMBINED
+     * with what the real telemetry can actually measure: when the fuel
+     * gauge does not report health / cycles / capacity (sysfs unreadable),
+     * battery details are Limited even if the simulation says Available —
+     * the screen masks those values instead of showing -1.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val availabilityState: StateFlow<LabAvailability> =
+        combine(
+            (preferencesRepository?.preferences ?: flowOf(InstrumentPreferences())),
+            telemetryState
+        ) { prefs, telemetry ->
+            val simulated = FakeLabCatalog.resolveAvailability("battery", prefs.simulatedAvailability)
+            if (simulated != LabAvailability.Available) {
+                simulated
+            } else {
+                val data = (telemetry as? ResourceState.Success)?.data
+                if (data != null && data.healthPercent < 0) {
+                    LabAvailability.Limited("Battery gauge does not report health, cycles or capacity.")
+                } else {
+                    simulated
+                }
+            }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = LabAvailability.Available
+        )
 
     fun togglePaused() {
         _isPaused.value = !_isPaused.value
@@ -422,10 +465,10 @@ class BatteryViewModel(
         }
     }
 
-    fun resetSessionStats() {
+    fun resetSessionStats(clearHealthHistory: Boolean = false) {
         viewModelScope.launch {
             forceNextUpdate = true
-            hardwareRepository.resetBatterySessionStats()
+            hardwareRepository.resetBatterySessionStats(clearHealthHistory)
         }
     }
 
@@ -446,11 +489,12 @@ class BatteryViewModel(
 
     class Factory(
         private val repo: HardwareRepository,
-        private val preferencesRepository: PreferencesRepository? = null
+        private val preferencesRepository: PreferencesRepository? = null,
+        private val healthRepository: RealBatteryHealthRepository? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            BatteryViewModel(repo, preferencesRepository) as T
+            BatteryViewModel(repo, preferencesRepository, healthRepository) as T
     }
 }
 
@@ -594,6 +638,7 @@ data class DisplayUiState(
         diagonal = "6.55 in AMOLED"
     ),
     val calibration: DisplayCalibration = DisplayCalibration(),
+    val brightness: SystemBrightnessState = SystemBrightnessState(),
     val activeTest: DisplayTestPattern? = null,
     val showSaveDialog: Boolean = false
 )
@@ -610,12 +655,14 @@ class DisplayViewModel(
     val uiState: StateFlow<DisplayUiState> = combine(
         hardwareRepository.observeDisplayPanel(),
         hardwareRepository.observeDisplayCalibration(),
+        hardwareRepository.observeSystemBrightness(),
         activeTest,
         showSaveDialog
-    ) { panel, calibration, test, saveOpen ->
+    ) { panel, calibration, brightness, test, saveOpen ->
         DisplayUiState(
             panel = panel,
             calibration = calibration,
+            brightness = brightness,
             activeTest = test,
             showSaveDialog = saveOpen
         )
@@ -657,6 +704,26 @@ class DisplayViewModel(
         viewModelScope.launch {
             hardwareRepository.resetDisplayCalibration()
             _events.emit("Display calibration reset to Natural")
+        }
+    }
+
+    /** W4.3 — system brightness. Writing needs WRITE_SETTINGS; the
+     *  repository returns a failure Result when it is not granted. */
+    fun setSystemBrightness(value255: Int) {
+        viewModelScope.launch {
+            val result = hardwareRepository.setSystemBrightness(value255)
+            if (result.isFailure) {
+                _events.emit("Brightness needs the “Modify system settings” permission")
+            }
+        }
+    }
+
+    fun setSystemBrightnessAuto(auto: Boolean) {
+        viewModelScope.launch {
+            val result = hardwareRepository.setSystemBrightnessAuto(auto)
+            if (result.isFailure) {
+                _events.emit("Brightness mode needs the “Modify system settings” permission")
+            }
         }
     }
 

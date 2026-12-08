@@ -59,6 +59,10 @@ data object FileBrowserRoute
 data object DuplicatesRoute
 
 @Serializable
+@SerialName("rubidium.trash.1")
+data object TrashRoute
+
+@Serializable
 @SerialName("rubidium.screenshots")
 data object ScreenshotsRoute
 
@@ -131,7 +135,12 @@ data object AppAnalyzerRoute
 
 @Serializable
 @SerialName("rubidium.tests.1")
-data object TestsRoute
+data class TestsRoute(
+    /** Deep link: start the queue of one catalog group on entry (e.g. "SCREEN"). Empty = open the list. */
+    val initialGroup: String = "",
+    /** Deep link: start a queue from these comma-separated test ids on entry (e.g. "camera_preview,flashlight"). Empty = open the list. Takes precedence over [initialGroup]. */
+    val initialTestIds: String = ""
+)
 
 @Serializable
 @SerialName("rubidium.spec_check.1")
@@ -151,7 +160,13 @@ data object ConditionReportRoute
 
 @Serializable
 @SerialName("rubidium.used_check")
-data class UsedCheckRoute(val autoResume: Boolean = false)
+data class UsedCheckRoute(
+    val autoResume: Boolean = false,
+    /** Deep link: open the wizard directly at this step id (e.g. "imei_locks", "battery"). Empty = normal entry. */
+    val startStepId: String = "",
+    /** Deep link: open the wizard directly at the buyer verdict. False = normal entry. Takes precedence over [startStepId]. */
+    val startAtVerdict: Boolean = false
+)
 
 @Serializable
 @SerialName("rubidium.charger_tester")
@@ -198,6 +213,22 @@ data object SpecialAccessAuditRoute
 data object SideloadAuditRoute
 
 @Serializable
+@SerialName("rubidium.system_props")
+data object SystemPropsRoute
+
+@Serializable
+@SerialName("rubidium.hidden_codes")
+data object HiddenCodesRoute
+
+@Serializable
+@SerialName("rubidium.certs_network")
+data object CertificatesNetworkRoute
+
+@Serializable
+@SerialName("rubidium.apk_inspector")
+data class ApkInspectorRoute(val apkPath: String? = null)
+
+@Serializable
 @SerialName("rubidium.battery_stats")
 data object BatteryStatsRoute
 
@@ -224,6 +255,34 @@ data object WaterTestRoute
 @Serializable
 @SerialName("rubidium.water_eject")
 data object WaterEjectRoute
+
+// Power UI slice (W11 follow-up, Shabab's 2026-12-06 decision): the
+// 4 Power screens. SerialName suffixes are tuned like the others in
+// this file so generateHashCode() stays <= 0x00FFFFFF (verified
+// against Navigation 2.8.9's algorithm — serialName.hashCode() for
+// objects — in ~/workspace/rb-power-ui/shared/route-hash-check.kt):
+// freezer.10 = -1509085735, debloater.10 = -1513889584,
+// permission_manager.1 = -12200793, logcat.1 = -1935769924,
+// dumpsys = -888670190 (safe without a suffix).
+@Serializable
+@SerialName("rubidium.freezer.10")
+data object FreezerRoute
+
+@Serializable
+@SerialName("rubidium.debloater.10")
+data object DebloaterRoute
+
+@Serializable
+@SerialName("rubidium.permission_manager.1")
+data object PermissionManagerRoute
+
+@Serializable
+@SerialName("rubidium.logcat.1")
+data object LogcatRoute
+
+@Serializable
+@SerialName("rubidium.dumpsys")
+data object DumpsysRoute
 
 
 

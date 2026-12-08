@@ -30,6 +30,8 @@ import com.shabab.rubidium.data.model.AudioOutputDeviceSpec
 import com.shabab.rubidium.data.model.CodecsDrmTelemetry
 import com.shabab.rubidium.data.model.LabAvailability
 import com.shabab.rubidium.data.model.MediaCodecSpec
+import com.shabab.rubidium.data.real.codecs.matchesCodecFilter
+import com.shabab.rubidium.data.real.drm.securityLevelDetail
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.Chip
 import com.shabab.rubidium.ui.design.components.EmptyState
@@ -84,8 +86,28 @@ fun CodecsDrmPlateHero(
             val vidCount = telemetry.codecs.count { it.isVideo }
             Numeral(text = "$vidCount", unit = "video codecs", size = NumeralSize.TITLE_32, color = fg)
             Spacer(Modifier.height(spacing.xs))
+            // W5.3 — key formats actually present as hardware decoders,
+            // instead of the hardcoded claim.
+            val keyFormats = listOf(
+                "video/av01" to "AV1",
+                "video/hevc" to "HEVC",
+                "video/avc" to "AVC",
+                "video/x-vnd.on2.vp9" to "VP9",
+                "video/dolby-vision" to "Dolby Vision"
+            )
+            val hwDecoders = keyFormats.mapNotNull { (mime, label) ->
+                val hwDec = telemetry.codecs.filter {
+                    it.mimeType == mime && !it.isEncoder && it.isHardware
+                }
+                if (hwDec.isEmpty()) null
+                else if (mime == "video/hevc" && hwDec.any { c ->
+                        c.profilesAndLevels.any { it.contains("Main 10") }
+                    }) "HEVC Main10"
+                else label
+            }
             Text(
-                text = "AV1, HEVC Main10, AVC, VP9 · Hardware & SW",
+                text = if (hwDecoders.isEmpty()) "No hardware video decoders"
+                else "${hwDecoders.joinToString(" · ")} · HW decode",
                 style = typography.label,
                 color = colors.mutedOn(colors.hardwareHue, fg)
             )
@@ -94,8 +116,23 @@ fun CodecsDrmPlateHero(
             val audCount = telemetry.codecs.count { !it.isVideo }
             Numeral(text = "$audCount", unit = "audio codecs", size = NumeralSize.TITLE_32, color = fg)
             Spacer(Modifier.height(spacing.xs))
+            // W5.3 — audio formats actually present as decoders.
+            val audioFormats = listOf(
+                "audio/mp4a-latm" to "AAC",
+                "audio/opus" to "Opus",
+                "audio/eac3" to "E-AC-3",
+                "audio/flac" to "FLAC",
+                "audio/mpeg" to "MP3",
+                "audio/vorbis" to "Vorbis",
+                "audio/3gpp" to "AMR",
+                "audio/amr-wb" to "AMR-WB"
+            )
+            val present = audioFormats.filter { (mime, _) ->
+                telemetry.codecs.any { it.mimeType == mime && !it.isEncoder }
+            }.map { it.second }
             Text(
-                text = "AAC, Opus, E-AC-3 JOC, FLAC",
+                text = if (present.isEmpty()) "No audio decoders"
+                else present.joinToString(" · "),
                 style = typography.label,
                 color = colors.mutedOn(colors.hardwareHue, fg)
             )
@@ -103,8 +140,10 @@ fun CodecsDrmPlateHero(
         "Audio devices" -> {
             Numeral(text = "${telemetry.audioDevices.size}", unit = "outputs", size = NumeralSize.TITLE_32, color = fg)
             Spacer(Modifier.height(spacing.xs))
+            // W5.4 — the "USB Hi-Res 384 kHz" claim was fake; until W5.4
+            // reads real audio devices only the spatializer state is shown.
             Text(
-                text = if (telemetry.spatializerSupported) "Spatializer active · USB Hi-Res 384 kHz" else "Standard PCM outputs",
+                text = if (telemetry.spatializerSupported) "Spatializer active" else "Standard PCM outputs",
                 style = typography.label,
                 color = colors.mutedOn(colors.hardwareHue, fg)
             )
@@ -112,8 +151,9 @@ fun CodecsDrmPlateHero(
         else -> {
             Numeral(text = telemetry.widevineSecurityLevel, unit = "Widevine", size = NumeralSize.TITLE_32, color = fg)
             Spacer(Modifier.height(spacing.xs))
+            // W5.4 — ClearKey status is real now, not a hardcoded claim.
             Text(
-                text = "${telemetry.widevineMaxHdcp} · ClearKey ready",
+                text = "${telemetry.widevineMaxHdcp} · ClearKey ${telemetry.clearKeyStatus}",
                 style = typography.label,
                 color = colors.mutedOn(colors.hardwareHue, fg)
             )
@@ -165,7 +205,13 @@ fun LazyListScope.codecsDrmModuleItems(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Security level", style = typography.label, color = colors.muted)
                             Text(
-                                text = "${telemetry.widevineSecurityLevel} (Hardware TEE)",
+                                // W5.4 — "(Hardware TEE)" only for L1; L3 is
+                                // software, and an absent Widevine has no detail.
+                                text = run {
+                                    val detail = securityLevelDetail(telemetry.widevineSecurityLevel)
+                                    if (detail == "—") telemetry.widevineSecurityLevel
+                                    else "${telemetry.widevineSecurityLevel} ($detail)"
+                                },
                                 style = typography.body,
                                 color = colors.ink
                             )
@@ -211,6 +257,22 @@ fun LazyListScope.codecsDrmModuleItems(
         }
 
         "Audio devices" -> {
+            // W5.4 — real output capabilities (sample rate, buffer, channels).
+            item(key = "aud_capabilities") {
+                val colors = RubidiumTheme.colors
+                val spacing = RubidiumTheme.spacing
+                val typography = RubidiumTheme.typography
+                Panel(testTag = "aud_capabilities_panel") {
+                    Text("Audio capabilities", style = typography.panelTitle, color = colors.ink)
+                    Spacer(Modifier.height(spacing.xs))
+                    Text(
+                        text = telemetry.audioCapabilitiesSummary,
+                        style = typography.label,
+                        color = colors.muted
+                    )
+                }
+            }
+
             item(key = "aud_spatializer") {
                 val colors = RubidiumTheme.colors
                 val spacing = RubidiumTheme.spacing
@@ -291,23 +353,29 @@ fun LazyListScope.codecsDrmModuleItems(
                 }
             }
 
-            val q = codecQuery.trim()
             val filtered = telemetry.codecs.filter { codec ->
-                val matchesKind = codec.isVideo == isVideoTab
-                val matchesRole = when (roleFilter) {
-                    CodecRoleFilter.ALL -> true
-                    CodecRoleFilter.DECODER -> !codec.isEncoder
-                    CodecRoleFilter.ENCODER -> codec.isEncoder
-                }
-                val matchesHw = when (hwFilter) {
-                    CodecHwFilter.ALL -> true
-                    CodecHwFilter.HARDWARE -> codec.isHardware
-                    CodecHwFilter.SOFTWARE -> !codec.isHardware
-                }
-                val matchesQuery = q.isEmpty() ||
-                    codec.name.contains(q, ignoreCase = true) ||
-                    codec.mimeType.contains(q, ignoreCase = true)
-                matchesKind && matchesRole && matchesHw && matchesQuery
+                // W5.3 — the filter predicate lives in data.real.codecs and
+                // is unit-tested (CodecMappersTest); the query also matches
+                // the vendor tag, e.g. "Qualcomm" for c2.qti.*.
+                matchesCodecFilter(
+                    name = codec.name,
+                    mimeType = codec.mimeType,
+                    isVideo = codec.isVideo,
+                    isEncoder = codec.isEncoder,
+                    isHardware = codec.isHardware,
+                    query = codecQuery,
+                    wantVideo = isVideoTab,
+                    wantEncoder = when (roleFilter) {
+                        CodecRoleFilter.ALL -> null
+                        CodecRoleFilter.DECODER -> false
+                        CodecRoleFilter.ENCODER -> true
+                    },
+                    wantHardware = when (hwFilter) {
+                        CodecHwFilter.ALL -> null
+                        CodecHwFilter.HARDWARE -> true
+                        CodecHwFilter.SOFTWARE -> false
+                    }
+                )
             }
 
             if (filtered.isEmpty()) {
@@ -436,14 +504,18 @@ private fun AudioOutputDeviceCard(
             )
         }
         Spacer(Modifier.height(spacing.sm))
-        Text("Sample rates", style = typography.label, color = colors.muted)
-        Spacer(Modifier.height(spacing.xs))
-        ChipFlow(
-            labels = device.sampleRates,
-            accentColor = colors.hardwareHue,
-            testTagPrefix = "aud_rates_${device.id}",
-            onChipClick = { rate -> onShowToast("${device.name}: $rate supported") }
-        )
+        // W5.4 — microphone rows have no sample rates; hide the section
+        // instead of showing a dangling label.
+        if (device.sampleRates.isNotEmpty()) {
+            Text("Sample rates", style = typography.label, color = colors.muted)
+            Spacer(Modifier.height(spacing.xs))
+            ChipFlow(
+                labels = device.sampleRates,
+                accentColor = colors.hardwareHue,
+                testTagPrefix = "aud_rates_${device.id}",
+                onChipClick = { rate -> onShowToast("${device.name}: $rate supported") }
+            )
+        }
     }
 }
 
@@ -489,27 +561,46 @@ fun CodecDetailSheet(
                         )
                     }
                 }
-                item(key = "codec_profiles") {
-                    Text("Profiles & levels", style = typography.label, color = colors.muted)
-                    Spacer(Modifier.height(spacing.xs))
-                    ChipFlow(
-                        labels = codec.profilesAndLevels,
-                        accentColor = colors.hardwareHue,
-                        testTagPrefix = "codec_prof"
-                    )
+                // Meticulous fix: a codec reporting no profiles or no
+                // color formats showed a dangling section label — hide
+                // empty sections instead of implying data exists.
+                if (codec.profilesAndLevels.isNotEmpty()) {
+                    item(key = "codec_profiles") {
+                        Text("Profiles & levels", style = typography.label, color = colors.muted)
+                        Spacer(Modifier.height(spacing.xs))
+                        ChipFlow(
+                            labels = codec.profilesAndLevels,
+                            accentColor = colors.hardwareHue,
+                            testTagPrefix = "codec_prof"
+                        )
+                    }
                 }
-                item(key = "codec_colors") {
-                    Text(
-                        text = if (codec.isVideo) "Color formats" else "PCM formats",
-                        style = typography.label,
-                        color = colors.muted
-                    )
-                    Spacer(Modifier.height(spacing.xs))
-                    ChipFlow(
-                        labels = codec.colorFormatsOrPcm,
-                        accentColor = colors.hardwareHue,
-                        testTagPrefix = "codec_color"
-                    )
+                if (codec.colorFormatsOrPcm.isNotEmpty()) {
+                    item(key = "codec_colors") {
+                        Text(
+                            text = if (codec.isVideo) "Color formats" else "PCM formats",
+                            style = typography.label,
+                            color = colors.muted
+                        )
+                        Spacer(Modifier.height(spacing.xs))
+                        ChipFlow(
+                            labels = codec.colorFormatsOrPcm,
+                            accentColor = colors.hardwareHue,
+                            testTagPrefix = "codec_color"
+                        )
+                    }
+                }
+                // W5.3 — capability features (tunneled, low latency, …).
+                if (codec.features.isNotEmpty()) {
+                    item(key = "codec_features") {
+                        Text("Features", style = typography.label, color = colors.muted)
+                        Spacer(Modifier.height(spacing.xs))
+                        ChipFlow(
+                            labels = codec.features,
+                            accentColor = colors.hardwareHue,
+                            testTagPrefix = "codec_feat"
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(spacing.gap))

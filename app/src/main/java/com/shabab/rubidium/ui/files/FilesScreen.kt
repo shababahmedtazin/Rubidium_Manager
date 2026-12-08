@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.ScreenshotMonitor
@@ -47,7 +48,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.model.BrowserFilterMode
 import com.shabab.rubidium.data.model.FileCategory
 import com.shabab.rubidium.data.model.FileNode
@@ -105,6 +106,7 @@ fun FilesScreen(
     viewModel: FilesViewModel,
     onOpenBrowser: (BrowserFilterMode, String?) -> Unit,
     onOpenDuplicates: () -> Unit,
+    onOpenTrash: () -> Unit = {},
     modifier: Modifier = Modifier,
     topBarCollapsed: Boolean = false,
     onOpenSettings: (() -> Unit)? = null,
@@ -130,10 +132,27 @@ fun FilesScreen(
         }
     }
 
-    val volume = uiState.selectedVolume
+    // W8.1 — SD is not a real volume here: if the user had SD selected
+    // and the phone has no SD card, fall back to internal storage.
+    val volume = if (
+        uiState.selectedVolume == StorageVolume.SD_CARD &&
+        uiState.indexMeta?.sdPresent == false
+    ) {
+        StorageVolume.INTERNAL
+    } else {
+        uiState.selectedVolume
+    }
     val loadedNodes = (uiState.nodesState as? ResourceState.Success)?.data ?: emptyList()
-    val (usedBytes, breakdown) = remember(loadedNodes, volume) {
-        FilesViewModel.storageBreakdown(loadedNodes, volume)
+    val (usedBytes, breakdown) = remember(loadedNodes, volume, uiState.indexMeta) {
+        FilesViewModel.storageBreakdown(loadedNodes, volume, uiState.indexMeta)
+    }
+    // W8.1 — real capacity from StorageStatsManager; the enum's
+    // capacityBytes (256/128 GB) is only a preview fallback.
+    val capacityBytes = if (uiState.indexMeta != null) {
+        if (volume == StorageVolume.INTERNAL) uiState.indexMeta!!.totalBytes
+        else uiState.indexMeta!!.sdTotalBytes
+    } else {
+        volume.capacityBytes
     }
     val searchMatches = remember(loadedNodes, uiState.homeSearchQuery) {
         val q = uiState.homeSearchQuery.trim()
@@ -194,11 +213,16 @@ fun FilesScreen(
             val fg = LocalContentColor.current
             val fgMuted = colors.plateMuted
 
+            // W8.1 — the SD tab only exists when a card is actually present
+            // (meta == null means the index hasn't reported yet: show both).
+            val volumeOptions = buildList {
+                add(StorageVolume.INTERNAL to StorageVolume.INTERNAL.label)
+                if (uiState.indexMeta?.sdPresent != false) {
+                    add(StorageVolume.SD_CARD to StorageVolume.SD_CARD.label)
+                }
+            }
             Segmented(
-                options = listOf(
-                    StorageVolume.INTERNAL to StorageVolume.INTERNAL.label,
-                    StorageVolume.SD_CARD to StorageVolume.SD_CARD.label
-                ),
+                options = volumeOptions,
                 selected = volume,
                 testTagPrefix = "files_volume_tab",
                 onSelect = viewModel::selectVolume
@@ -216,7 +240,11 @@ fun FilesScreen(
                 )
                 Spacer(Modifier.height(spacing.xs))
                 Text(
-                    text = "of ${Formatters.formatBytesWholeGb(volume.capacityBytes)} used (Estimated)",
+                    text = if (uiState.indexMeta != null) {
+                        "of ${Formatters.formatBytesWholeGb(capacityBytes)} used (as Android reports)"
+                    } else {
+                        "of ${Formatters.formatBytesWholeGb(capacityBytes)} used (Estimated)"
+                    },
                     style = typography.label,
                     color = fgMuted
                 )
@@ -225,7 +253,7 @@ fun FilesScreen(
             Spacer(Modifier.height(spacing.md))
 
             val otherColor = fg.copy(alpha = 0.45f)
-            val totalCap = volume.capacityBytes.toFloat().coerceAtLeast(1f)
+            val totalCap = capacityBytes.toFloat().coerceAtLeast(1f)
             val otherCombinedBytes = (breakdown[StorageBreakdownCategory.OTHER] ?: 0L) +
                 (breakdown[StorageBreakdownCategory.APPS] ?: 0L)
 
@@ -558,6 +586,34 @@ fun FilesScreen(
                             )
                         }
                     )
+                }
+
+                // W8.2 — Recently deleted: only shown while the trash
+                // holds something; opens the Trash screen.
+                val trashSummary = uiState.trashSummary
+                if (trashSummary != null && trashSummary.count > 0) {
+                    item(key = "files_free_trash", span = { GridItemSpan(maxLineSpan) }) {
+                        ListRow(
+                            title = "Recently deleted",
+                            subtitle = "${numberFmt.format(trashSummary.count)} item(s) · " +
+                                "${Formatters.formatBytes(trashSummary.sizeBytes)} · kept 30 days",
+                            icon = Icons.Rounded.DeleteOutline,
+                            shape = RubidiumShape.CLOVER_4,
+                            hue = colors.danger,
+                            testTag = "files_row_trash",
+                            onClick = onOpenTrash,
+                            trailingContent = {
+                                InkButton(
+                                    text = "Review",
+                                    testTag = "files_trash_review_btn",
+                                    variant = InkButtonVariant.TEXT,
+                                    hue = colors.signalText,
+                                    compact = true,
+                                    onClick = onOpenTrash
+                                )
+                            }
+                        )
+                    }
                 }
             }
         }

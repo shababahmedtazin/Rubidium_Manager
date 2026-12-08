@@ -28,7 +28,9 @@ data class UsageUiState(
     val appsState: ResourceState<List<AppRecord>> = ResourceState.Loading,
     val usageAccessGranted: Boolean = true,
     val period: UsagePeriod = UsagePeriod.TODAY,
-    val networkFilter: UsageNetworkFilter = UsageNetworkFilter.WIFI
+    val networkFilter: UsageNetworkFilter = UsageNetworkFilter.WIFI,
+    /** W7.3 — Android hides per-app mobile data on this phone. */
+    val mobileDataLimited: Boolean = false
 ) {
     private val allApps: List<AppRecord>
         get() = (appsState as? ResourceState.Success)?.data ?: emptyList()
@@ -39,8 +41,20 @@ data class UsageUiState(
                 .map { app ->
                     val raw = when (period) {
                         UsagePeriod.TODAY -> app.batteryPercentToday
-                        UsagePeriod.WEEK -> app.battery7d.sum() / 7f
-                        UsagePeriod.MONTH -> (app.battery7d.sum() / 7f) * 0.94f
+                        UsagePeriod.WEEK -> if (app.battery7d.isNotEmpty()) {
+                            app.battery7d.sum() / app.battery7d.size
+                        } else {
+                            0f
+                        }
+                        // W7.3 — real 30-day average; fall back to the 7-day
+                        // average when the 30-day series is not loaded yet.
+                        UsagePeriod.MONTH -> if (app.battery30d.isNotEmpty()) {
+                            app.battery30d.sum() / app.battery30d.size
+                        } else if (app.battery7d.isNotEmpty()) {
+                            app.battery7d.sum() / app.battery7d.size
+                        } else {
+                            0f
+                        }
                     }
                     app to raw
                 }
@@ -92,14 +106,16 @@ class UsageViewModel(
     val uiState: StateFlow<UsageUiState> = combine(
         repository.observeApps(),
         repository.observeUsageAccessGranted(),
+        repository.observeMobileDataLimited(),
         periodFlow,
         networkFlow
-    ) { apps, granted, period, net ->
+    ) { apps, granted, mobileLimited, period, net ->
         UsageUiState(
             appsState = apps,
             usageAccessGranted = granted,
             period = period,
-            networkFilter = net
+            networkFilter = net,
+            mobileDataLimited = mobileLimited
         )
     }.stateIn(
         scope = viewModelScope,

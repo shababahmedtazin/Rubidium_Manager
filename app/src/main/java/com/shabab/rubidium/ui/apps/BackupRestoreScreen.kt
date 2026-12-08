@@ -1,6 +1,11 @@
 package com.shabab.rubidium.ui.apps
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.content.Intent
+import android.provider.DocumentsContract
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -35,7 +40,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.model.ResourceState
 import com.shabab.rubidium.domain.Formatters
 import com.shabab.rubidium.ui.design.RubidiumTheme
@@ -70,6 +75,46 @@ fun BackupRestoreScreen(
     val typography = RubidiumTheme.typography
     val accent = colors.appsHue
 
+    // W10.2 — SAF folder picker. The tree Uri is persisted (read+write)
+    // before it reaches the ViewModel; the suggested location is
+    // Documents/RubidiumBackups (the picker falls back to its default
+    // when that folder does not exist yet).
+    val context = LocalContext.current
+    val folderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }
+        val displayName = runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+            ?: DocumentsContract.getTreeDocumentId(uri)
+                .substringAfterLast(':').substringAfterLast('/')
+        viewModel.setBackupFolder(uri.toString(), displayName)
+    }
+    fun launchFolderPicker() {
+        val suggested = runCatching {
+            DocumentsContract.buildDocumentUri(
+                "com.android.externalstorage.documents",
+                "primary:Documents/RubidiumBackups"
+            )
+        }.getOrNull()
+        runCatching { folderPicker.launch(suggested) }
+            .onFailure { folderPicker.launch(null) }
+    }
+
     BackHandler {
         when {
             uiState.pendingDeleteBackup != null -> viewModel.dismissDeleteBackupDialog()
@@ -86,6 +131,21 @@ fun BackupRestoreScreen(
                     event.message,
                     "Undo"
                 ) { viewModel.undoDeleteBackup(event.token) }
+                is BackupEvent.ShareBackup -> {
+                    // W10.2 — share the staged base.apk (splits are
+                    // never shared; the message says to restore).
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/vnd.android.package-archive"
+                        putExtra(Intent.EXTRA_STREAM, event.uris.firstOrNull())
+                        putExtra(Intent.EXTRA_SUBJECT, event.fileNames.firstOrNull())
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    runCatching {
+                        context.startActivity(
+                            Intent.createChooser(shareIntent, "Share APK")
+                        )
+                    }
+                }
             }
         }
     }
@@ -128,7 +188,7 @@ fun BackupRestoreScreen(
                     onSelectAllOrClear = viewModel::selectAllOrClear,
                     onSetApkOnly = viewModel::setApkOnly,
                     onSetIncludeSplits = viewModel::setIncludeSplits,
-                    onSelectDestination = viewModel::selectDestination,
+                    onChooseFolder = ::launchFolderPicker,
                     onRetry = viewModel::retry
                 )
             }
@@ -140,7 +200,10 @@ fun BackupRestoreScreen(
                     onShare = viewModel::shareBackup,
                     onScheduleEnabled = viewModel::setScheduleEnabled,
                     onScheduleFrequency = viewModel::setScheduleFrequency,
-                    onScheduleDestination = viewModel::setScheduleDestination,
+                    onScheduleKeepLastVersions = viewModel::setScheduleKeepLastVersions,
+                    onScheduleScopeAll = viewModel::setScheduleScopeAll,
+                    onScheduleRequireWifi = viewModel::setScheduleRequireWifi,
+                    onScheduleRequireCharging = viewModel::setScheduleRequireCharging,
                     onSwitchToBackup = { viewModel.selectTab(BackupTab.BACKUP) },
                     onRetry = viewModel::retry
                 )
@@ -187,9 +250,11 @@ fun BackupRestoreScreen(
             onDismiss = viewModel::dismissProgressSheet,
             title = if (prog.isDone) "Backup Complete" else "Backing Up Apps",
             subtitle = if (prog.isDone) {
-                "Verified archive checksums in ${uiState.destination.label}"
+                // W10.2 — the count is verified apps only (the worker's
+                // `succeeded`), never the requested total.
+                "Verified archive checksums in ${uiState.destination.displayName.ifEmpty { "your backup folder" }}"
             } else {
-                "Archiving APKs to ${uiState.destination.label}"
+                "Archiving APKs to ${uiState.destination.displayName.ifEmpty { "your backup folder" }}"
             },
             accentColor = if (prog.isDone) colors.cleanHue else accent
         ) {
@@ -269,14 +334,28 @@ fun BackupRestoreScreen(
                         }
                         Spacer(Modifier.height(spacing.gap))
                         Text(
-                            text = "${prog.total} apps safe",
+                            text = if (prog.succeeded == 1) {
+                                "1 app safe"
+                            } else {
+                                "${prog.succeeded} apps safe"
+                            },
                             style = typography.title,
                             color = colors.ink,
                             textAlign = TextAlign.Center
                         )
+                        if (prog.failed.isNotEmpty()) {
+                            Spacer(Modifier.height(spacing.xs))
+                            Text(
+                                text = "${prog.failed.size} failed: " +
+                                    prog.failed.joinToString("; "),
+                                style = typography.body,
+                                color = colors.danger,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                         Spacer(Modifier.height(spacing.xs))
                         Text(
-                            text = "Stored in ${uiState.destination.label} (${if (uiState.includeSplits) "APK + splits" else "APK only"})",
+                            text = "Stored in ${uiState.destination.displayName.ifEmpty { "your backup folder" }} (${if (uiState.includeSplits) "APK + splits" else "APK only"})",
                             style = typography.body,
                             color = colors.muted,
                             textAlign = TextAlign.Center

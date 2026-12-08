@@ -30,7 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.model.AppDetailTab
 import com.shabab.rubidium.data.model.ResourceState
 import com.shabab.rubidium.data.model.UsageNetworkFilter
@@ -212,7 +212,7 @@ fun UsageInsightsScreen(
                         barColor = colors.hardwareHue,
                         testTag = "usage_battery_row_${entry.app.packageName}",
                         onClick = {
-                            onOpenAppDetail(entry.app.packageName, AppDetailTab.OVERVIEW)
+                            onOpenAppDetail(entry.app.packageName, AppDetailTab.BATTERY)
                         }
                     )
                 }
@@ -244,7 +244,13 @@ fun UsageInsightsScreen(
             if (dataLeaders.isEmpty()) {
                 item(key = "usage_data_empty") {
                     Text(
-                        text = "No ${uiState.networkFilter.label} traffic recorded in this period.",
+                        text = if (uiState.networkFilter == UsageNetworkFilter.MOBILE &&
+                            uiState.mobileDataLimited
+                        ) {
+                            "Android hides mobile data per-app on this phone — Wi-Fi totals are unaffected."
+                        } else {
+                            "No ${uiState.networkFilter.label} traffic recorded in this period."
+                        },
                         style = RubidiumTheme.typography.body,
                         color = colors.muted
                     )
@@ -263,7 +269,7 @@ fun UsageInsightsScreen(
                         barColor = dataAccent,
                         testTag = "usage_data_row_${entry.app.packageName}",
                         onClick = {
-                            onOpenAppDetail(entry.app.packageName, AppDetailTab.OVERVIEW)
+                            onOpenAppDetail(entry.app.packageName, AppDetailTab.DATA)
                         }
                     )
                 }

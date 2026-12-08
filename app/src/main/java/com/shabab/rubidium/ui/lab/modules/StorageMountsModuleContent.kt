@@ -41,8 +41,6 @@ import com.shabab.rubidium.ui.design.lab.SpecGroup
 import com.shabab.rubidium.ui.design.lab.SpecRow
 import java.util.Locale
 
-private val storageFsFilters = listOf("All", "ext4", "f2fs", "erofs", "tmpfs", "fuse", "overlay")
-
 @Composable
 fun StorageMountsPlateHero(
     storage: StorageMountsTelemetry,
@@ -107,7 +105,7 @@ fun StorageMountsPlateHero(
             Text(
                 text = String.format(
                     Locale.US,
-                    "%.0f GB used of %.0f GB (Estimated)",
+                    "%.0f GB used of %.0f GB (as Android reports)",
                     storage.internalUsedGb,
                     storage.internalTotalGb
                 ),
@@ -133,6 +131,10 @@ fun LazyListScope.storageMountsModuleItems(
 
     when (activeTab) {
         "Mounts" -> {
+            // W2.3 — filter chips are built from the actual mounts, not a
+            // hardcoded list, so filesystems this phone really has appear.
+            val fsFilters = listOf("All") +
+                storage.mounts.map { it.filesystem }.distinct().sorted()
             item(key = "sto_mounts_controls") {
                 val colors = RubidiumTheme.colors
                 val spacing = RubidiumTheme.spacing
@@ -169,7 +171,7 @@ fun LazyListScope.storageMountsModuleItems(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(spacing.sm)
                     ) {
-                        items(storageFsFilters, key = { it }) { fs ->
+                        items(fsFilters, key = { it }) { fs ->
                             Chip(
                                 label = fs,
                                 selected = selectedFsFilter == fs,
@@ -248,7 +250,7 @@ fun LazyListScope.storageMountsModuleItems(
 
                 Panel(testTag = "sto_internal_panel") {
                     SectionHeader(
-                        title = "Internal Storage (Estimated)",
+                        title = "Internal Storage",
                         actionLabel = String.format(Locale.US, "%.0f / %.0f GB", storage.internalUsedGb, storage.internalTotalGb),
                         actionColor = colors.hardwareHue
                     )

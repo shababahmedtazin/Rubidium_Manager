@@ -1,5 +1,9 @@
 package com.shabab.rubidium.ui.lab.modules
 
+import android.content.Intent
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -36,8 +40,10 @@ import com.shabab.rubidium.data.model.GnssConstellationKind
 import com.shabab.rubidium.data.model.GnssTelemetry
 import com.shabab.rubidium.data.model.LabAvailability
 import com.shabab.rubidium.data.model.LabSamplingRate
+import com.shabab.rubidium.data.real.connectivity.GnssMath
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.BarChart
+import com.shabab.rubidium.ui.design.components.EmptyState
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
 import com.shabab.rubidium.ui.design.components.Numeral
@@ -105,7 +111,15 @@ fun GnssPlateHero(
     )
     Spacer(Modifier.height(spacing.xs))
     Text(
-        text = "Accuracy ${String.format(Locale.US, "%.1f", gnss.accuracyMeters)} m · Dual-band L1+L5",
+        // W6.4: the "Dual-band L1+L5" suffix was hardcoded — show it
+        // only when a live satellite actually carries an L5/E5a/B2a
+        // carrier; accuracy is "—" until a fix exists.
+        text = if (gnss.hasFix) {
+            "Accuracy ${String.format(Locale.US, "%.1f", gnss.accuracyMeters)} m" +
+                if (gnss.isDualFrequency) " · Dual-band L1+L5" else ""
+        } else {
+            "Accuracy —"
+        },
         style = typography.label,
         color = colors.mutedOn(colors.hardwareHue, fg)
     )
@@ -136,6 +150,31 @@ fun LazyListScope.gnssModuleItems(
                 ),
                 onGrantPermission = onGrantPermission,
                 testTag = "gnss_permission_banner"
+            )
+        }
+    }
+
+    // W6.4 — location master switch off: EmptyState with a button to
+    // Location settings (the scaffold banner above only explains).
+    if (!gnss.isLocationEnabled) {
+        item(key = "gnss_location_off_state") {
+            val settingsLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.StartActivityForResult()
+            ) {
+                // The next telemetry tick re-reads the location switch.
+                onShowToast("Location state updated")
+            }
+            EmptyState(
+                title = "Location is off",
+                subtitle = "Turn on location to see live satellites and fix metrics. Capability flags below do not need it.",
+                accentColor = RubidiumTheme.colors.hardwareHue,
+                actionLabel = "Open location settings",
+                actionTestTag = "gnss_location_settings_btn",
+                onAction = {
+                    runCatching {
+                        settingsLauncher.launch(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                    }.onFailure { onShowToast("Could not open location settings") }
+                }
             )
         }
     }
@@ -182,7 +221,6 @@ fun LazyListScope.gnssModuleItems(
         val colors = RubidiumTheme.colors
         val spacing = RubidiumTheme.spacing
         val typography = RubidiumTheme.typography
-        val isLimited = avail is LabAvailability.Limited
 
         SpecGroup(
             title = "Receiver & Fix",
@@ -211,7 +249,8 @@ fun LazyListScope.gnssModuleItems(
             GnssRowDivider()
             SpecRow(
                 label = "Accuracy",
-                value = if (isLimited) "—" else "${String.format(Locale.US, "%.1f", gnss.accuracyMeters)} m CEP",
+                // W6.4: "—" until a fix exists, never a 0.0 m reading.
+                value = if (gnss.hasFix) "${String.format(Locale.US, "%.1f", gnss.accuracyMeters)} m CEP" else "—",
                 testTag = "gnss_row_accuracy",
                 availability = avail,
                 isLimitedAffected = true,
@@ -220,7 +259,7 @@ fun LazyListScope.gnssModuleItems(
             GnssRowDivider()
             SpecRow(
                 label = "Altitude",
-                value = "${String.format(Locale.US, "%.1f", gnss.altitudeMeters)} m (WGS84)",
+                value = if (gnss.hasFix) "${String.format(Locale.US, "%.1f", gnss.altitudeMeters)} m (WGS84)" else "—",
                 testTag = "gnss_row_altitude",
                 availability = avail,
                 isLimitedAffected = true,
@@ -229,8 +268,79 @@ fun LazyListScope.gnssModuleItems(
             GnssRowDivider()
             SpecRow(
                 label = "Speed",
-                value = "${String.format(Locale.US, "%.1f", gnss.speedMetersPerSec)} m/s",
+                // W6.4: m/s and km/h side by side.
+                value = if (gnss.hasFix) {
+                    "${String.format(Locale.US, "%.1f", gnss.speedMetersPerSec)} m/s · " +
+                        "${String.format(Locale.US, "%.1f", GnssMath.msToKmh(gnss.speedMetersPerSec))} km/h"
+                } else {
+                    "—"
+                },
                 testTag = "gnss_row_speed",
+                availability = avail,
+                isLimitedAffected = true,
+                onCopyFeedback = onShowToast
+            )
+            GnssRowDivider()
+            SpecRow(
+                label = "Bearing",
+                value = if (gnss.hasFix && gnss.bearingDeg != null) {
+                    "${String.format(Locale.US, "%.1f", gnss.bearingDeg)}°"
+                } else {
+                    "—"
+                },
+                testTag = "gnss_row_bearing",
+                availability = avail,
+                isLimitedAffected = true,
+                onCopyFeedback = onShowToast
+            )
+            GnssRowDivider()
+            SpecRow(
+                label = "Vertical accuracy",
+                value = if (gnss.hasFix && gnss.verticalAccuracyMeters != null) {
+                    "${String.format(Locale.US, "%.1f", gnss.verticalAccuracyMeters)} m"
+                } else {
+                    "—"
+                },
+                testTag = "gnss_row_vertical_accuracy",
+                availability = avail,
+                isLimitedAffected = true,
+                onCopyFeedback = onShowToast
+            )
+            GnssRowDivider()
+            SpecRow(
+                label = "Speed accuracy",
+                value = if (gnss.hasFix && gnss.speedAccuracyMetersPerSec != null) {
+                    "${String.format(Locale.US, "%.1f", gnss.speedAccuracyMetersPerSec)} m/s"
+                } else {
+                    "—"
+                },
+                testTag = "gnss_row_speed_accuracy",
+                availability = avail,
+                isLimitedAffected = true,
+                onCopyFeedback = onShowToast
+            )
+            GnssRowDivider()
+            SpecRow(
+                label = "Fix age",
+                value = if (gnss.hasFix && gnss.locationAgeMs != null) {
+                    "${gnss.locationAgeMs / 1000} s ago"
+                } else {
+                    "—"
+                },
+                testTag = "gnss_row_fix_age",
+                availability = avail,
+                isLimitedAffected = true,
+                onCopyFeedback = onShowToast
+            )
+            GnssRowDivider()
+            SpecRow(
+                label = "Time to first fix",
+                value = if (gnss.ttffMs != null) {
+                    "${String.format(Locale.US, "%.1f", gnss.ttffMs / 1000f)} s"
+                } else {
+                    "—"
+                },
+                testTag = "gnss_row_ttff",
                 availability = avail,
                 isLimitedAffected = true,
                 onCopyFeedback = onShowToast
@@ -439,7 +549,9 @@ fun LazyListScope.gnssModuleItems(
                 labels = gnss.capabilities,
                 accentColor = RubidiumTheme.colors.hardwareHue,
                 testTagPrefix = "gnss_cap",
-                onChipClick = { flag -> onShowToast("$flag supported") }
+                // W6.4: real flags are "Name: Yes/No/Unknown" — toasting
+                // "$flag supported" would lie about the "No" ones.
+                onChipClick = { flag -> onShowToast(flag) }
             )
         }
     }

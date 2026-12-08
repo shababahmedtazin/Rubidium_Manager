@@ -138,6 +138,59 @@ fun ThermalPlateHero(
     )
 }
 
+/**
+ * W3.4 — thermal headroom panel, shared by the readable and the
+ * Limited branches (the Limited case still shows status, headroom and
+ * battery temperature). The meter shows the raw PowerManager value:
+ * 0 = cool, 1 = at the severe-throttling threshold, so the hue runs
+ * clean → danger as the fraction rises. A fraction below 0 means the
+ * device does not support headroom: the meter hides and the Limited
+ * note shows instead.
+ */
+private fun LazyListScope.thermalHeadroomItem(thermal: ThermalTelemetry) {
+    item(key = "thm_headroom") {
+        val colors = RubidiumTheme.colors
+        val spacing = RubidiumTheme.spacing
+        val typography = RubidiumTheme.typography
+        val supported = thermal.headroomFraction >= 0f
+        val headroomPct = (thermal.headroomFraction * 100f).roundToInt().coerceIn(0, 100)
+        val meterHue = when {
+            thermal.headroomFraction <= 0.25f -> colors.cleanHue
+            thermal.headroomFraction <= 0.45f -> colors.filesHue
+            thermal.headroomFraction <= 0.7f -> colors.warn
+            else -> colors.danger
+        }
+
+        Panel(testTag = "thm_headroom_panel") {
+            SectionHeader(
+                title = "Thermal headroom",
+                actionLabel = if (supported) "$headroomPct%" else "—"
+            )
+            Spacer(Modifier.height(spacing.sm))
+            if (supported) {
+                Numeral(
+                    text = String.format(Locale.US, "%.2f", thermal.headroomFraction),
+                    unit = "used",
+                    size = NumeralSize.TITLE_32,
+                    color = colors.ink
+                )
+                Spacer(Modifier.height(spacing.sm))
+                SegBar(
+                    progress = thermal.headroomFraction,
+                    hue = meterHue,
+                    marks = thermal.headroomThresholds
+                )
+                Spacer(Modifier.height(spacing.xs))
+            }
+            Text(
+                text = thermal.headroomForecast,
+                style = typography.label,
+                color = colors.muted
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 fun LazyListScope.thermalModuleItems(
     thermal: ThermalTelemetry,
@@ -247,7 +300,7 @@ fun LazyListScope.thermalModuleItems(
             SpecGroup(
                 title = "Available thermal readings",
                 infoTitle = "Unreadable thermal zones",
-                infoBody = "Thermal sysfs zones are hidden on this build profile. Android still exposes battery pack NTC temperature and overall thermal status.",
+                infoBody = "Android restricts thermal zone files; showing status, headroom and battery temperature only.",
                 onOpenInfo = onOpenInfo,
                 testTag = "thm_limited_only_group"
             ) {
@@ -291,44 +344,12 @@ fun LazyListScope.thermalModuleItems(
                 }
             }
         }
+        // W3.4 — the Limited case still shows headroom (status, headroom
+        // and battery temperature only); the meter hides when the device
+        // does not support it.
+        thermalHeadroomItem(thermal)
     } else {
-        item(key = "thm_headroom") {
-            val colors = RubidiumTheme.colors
-            val spacing = RubidiumTheme.spacing
-            val typography = RubidiumTheme.typography
-            val headroomPct = (thermal.headroomFraction * 100f).roundToInt().coerceIn(0, 100)
-            val meterHue = when {
-                thermal.headroomFraction >= 0.7f -> colors.cleanHue
-                thermal.headroomFraction >= 0.45f -> colors.filesHue
-                thermal.headroomFraction >= 0.25f -> colors.warn
-                else -> colors.danger
-            }
-
-            Panel(testTag = "thm_headroom_panel") {
-                SectionHeader(
-                    title = "Thermal headroom",
-                    actionLabel = "$headroomPct%"
-                )
-                Spacer(Modifier.height(spacing.sm))
-                Numeral(
-                    text = String.format(Locale.US, "%.2f", thermal.headroomFraction),
-                    unit = "margin",
-                    size = NumeralSize.TITLE_32,
-                    color = colors.ink
-                )
-                Spacer(Modifier.height(spacing.sm))
-                SegBar(
-                    progress = thermal.headroomFraction,
-                    hue = meterHue
-                )
-                Spacer(Modifier.height(spacing.xs))
-                Text(
-                    text = thermal.headroomForecast,
-                    style = typography.label,
-                    color = colors.muted
-                )
-            }
-        }
+        thermalHeadroomItem(thermal)
 
         item(key = "thm_live_chart") {
             val colors = RubidiumTheme.colors
@@ -600,14 +621,23 @@ fun LazyListScope.thermalModuleItems(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${evt.timestamp} · Peak ${formatTempFull(evt.peakTempC, useFahrenheit)} (+${String.format(Locale.US, "%.1f", evt.deltaC)}°)",
+                                    // W3.4 — the transition (from → to) when
+                                    // known; the pill shows the exact status
+                                    // name (Critical/Emergency/Shutdown).
+                                    text = buildString {
+                                        append(evt.timestamp)
+                                        evt.fromSeverity?.let { from ->
+                                            append(" · ${from.label} → ${evt.severity.label}")
+                                        }
+                                        append(" · Peak ${formatTempFull(evt.peakTempC, useFahrenheit)} (+${String.format(Locale.US, "%.1f", evt.deltaC)}°)")
+                                    },
                                     style = typography.label,
                                     color = colors.muted
                                 )
                             }
                             Spacer(Modifier.width(spacing.sm))
                             LabPill(
-                                text = evt.severity.label,
+                                text = evt.exactStatusName ?: evt.severity.label,
                                 hue = severityPillHue(evt.severity),
                                 testTag = "thm_event_pill_${evt.id}"
                             )

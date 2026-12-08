@@ -46,7 +46,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.model.ConflictResolution
 import com.shabab.rubidium.data.model.FileClipboard
 import com.shabab.rubidium.data.model.FileNode
@@ -262,7 +262,9 @@ fun ClipboardTrayPill(
 @Composable
 fun FileDetailsSheet(
     node: FileNode,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    /** W8.2 — recursive folder stats from the index (count + total size). */
+    folderStats: Pair<Int, Long>? = null
 ) {
     val spacing = RubidiumTheme.spacing
     val accent = fileTypeAccent(node.type)
@@ -278,11 +280,24 @@ fun FileDetailsSheet(
             DetailMetaRow(label = "Path", value = node.path)
             DetailMetaRow(
                 label = "Size",
-                value = if (node.type == FileType.FOLDER) "Directory" else "${Formatters.formatBytes(node.sizeBytes)} (${node.sizeBytes} B)"
+                value = if (node.type == FileType.FOLDER) {
+                    // W8.2 — recursive size from the index (the walk
+                    // already counted every file below this folder).
+                    val (count, bytes) = folderStats ?: (0 to 0L)
+                    "$count items · ${Formatters.formatBytes(bytes)} (${bytes} B)"
+                } else {
+                    "${Formatters.formatBytes(node.sizeBytes)} (${node.sizeBytes} B)"
+                }
             )
             DetailMetaRow(label = "Modified", value = Formatters.formatDateTime(node.modifiedMillis))
             DetailMetaRow(label = "Type", value = "${node.type.label} · ${node.mimeType}")
             DetailMetaRow(label = "Permissions", value = node.permissions, accentValue = accent)
+            // W8.2 — owner uid from Os.stat st_uid; "—" when the stat
+            // failed (limited-mode nodes) or the uid is unknown.
+            DetailMetaRow(
+                label = "Owner",
+                value = node.ownerUid?.let { "uid $it" } ?: "—"
+            )
             Spacer(Modifier.height(spacing.xs))
             InkButton(
                 text = stringResource(R.string.action_close),
@@ -429,6 +444,18 @@ fun PasteProgressSheet(
                 }
             }
             SegBar(progress = frac, hue = accent)
+            // W8.2 — byte progress of the file currently copying.
+            if (progress.byteTotal > 0L) {
+                val byteFrac = (progress.byteDone.toFloat() / progress.byteTotal.toFloat())
+                    .coerceIn(0f, 1f)
+                SegBar(progress = byteFrac, hue = accent)
+                Text(
+                    text = "${Formatters.formatBytes(progress.byteDone)} of " +
+                        "${Formatters.formatBytes(progress.byteTotal)}",
+                    style = typography.label,
+                    color = colors.muted
+                )
+            }
             InkButton(
                 text = stringResource(R.string.action_cancel),
                 testTag = "paste_progress_cancel_btn",

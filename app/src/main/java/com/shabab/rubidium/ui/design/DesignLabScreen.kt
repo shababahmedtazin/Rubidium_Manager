@@ -43,7 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.model.LabAvailability
 import com.shabab.rubidium.data.model.ResourceState
 import com.shabab.rubidium.data.model.SimulatedAvailability

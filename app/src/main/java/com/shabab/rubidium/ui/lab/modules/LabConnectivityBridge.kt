@@ -122,11 +122,15 @@ internal fun connectivityBodyOverride(
     onToggleImeiReveal: () -> Unit,
     onRequestBtScanSheet: () -> Unit,
     onOpenGnssPermissionSheet: () -> Unit,
+    // W6.4 — real GNSS permission dialog launcher (LabModuleScreen).
+    onGrantGnssPermission: () -> Unit = {},
     onSelectInputDevice: (InputDeviceEntry) -> Unit = {},
     onRunSensorTest: (String) -> Unit = { id -> viewModel.runSensorTest(id) },
     onTestAllSensors: () -> Unit = {},
     onOpenSensorInfoSheet: (LabSensorEntry) -> Unit = {},
     onOpenAllSensors: () -> Unit = {},
+    measuredLatencyLabel: String? = null,
+    onLatencySample: (Float) -> Unit = {},
     onOpenInfo: (String, String) -> Unit,
     onShowToast: (String) -> Unit
 ): (LazyListScope.(LabModuleSpec, String) -> Unit)? = when (moduleId) {
@@ -138,7 +142,6 @@ internal fun connectivityBodyOverride(
                 onSelectChannelBand = onSelectWifiChannelBand,
                 onGrantPermission = {
                     viewModel.grantWifiPermission()
-                    onShowToast("Wi-Fi nearby permission granted (UI only)")
                 },
                 onScan = viewModel::triggerWifiScan,
                 onOpenInfo = onOpenInfo,
@@ -155,8 +158,10 @@ internal fun connectivityBodyOverride(
             bluetoothModuleItems(
                 bt = bt.copy(availability = mod.availability),
                 onGrantPermission = {
+                    // W6.2 — only the fake's flag flip; in real mode the
+                    // repository is a no-op and the banner already toasted.
+                    // (Was: a "(UI only)" toast claiming the grant.)
                     viewModel.grantBluetoothPermission()
-                    onShowToast("Bluetooth scan permission granted (UI only)")
                 },
                 onRequestScanWithBanner = onRequestBtScanSheet,
                 onScanNearby = viewModel::triggerBluetoothScan,
@@ -205,10 +210,7 @@ internal fun connectivityBodyOverride(
                 samplingRate = samplingRate,
                 onToggleLive = viewModel::toggleGnssLive,
                 onSelectSamplingRate = viewModel::setSamplingRate,
-                onGrantPermission = {
-                    viewModel.grantGnssPermission()
-                    onShowToast("Location permission granted (UI only)")
-                },
+                onGrantPermission = onGrantGnssPermission,
                 onOpenPermissionExplainer = onOpenGnssPermissionSheet,
                 onOpenInfo = onOpenInfo,
                 onShowToast = onShowToast
@@ -271,7 +273,9 @@ internal fun connectivityBodyOverride(
                 onClearKeyEvents = onClearKeyEvents,
                 onSelectDevice = onSelectInputDevice,
                 onOpenInfo = onOpenInfo,
-                onShowToast = onShowToast
+                onShowToast = onShowToast,
+                measuredLatencyLabel = measuredLatencyLabel,
+                onLatencySample = onLatencySample
             )
         }
     }

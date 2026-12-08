@@ -100,7 +100,9 @@ fun NetworkSimPlateHero(
         }
         "Satellite" -> {
             Numeral(
-                text = "NTN Ready",
+                // W6.3: "NTN Ready" was a fake claim — show it only when
+                // the framework feature flag says satellite exists.
+                text = if (telemetry.satelliteSupported) "NTN Ready" else "—",
                 size = NumeralSize.TITLE_32,
                 color = fg
             )
@@ -113,8 +115,10 @@ fun NetworkSimPlateHero(
         }
         else -> {
             Numeral(
-                text = if (isLimited) "—" else "${telemetry.signalDbm}",
-                unit = if (isLimited) null else "dBm",
+                // W6.3: hasSignal is false when READ_PHONE_STATE is
+                // denied — show "—", never a made-up 0 dBm.
+                text = if (isLimited || !telemetry.hasSignal) "—" else "${telemetry.signalDbm}",
+                unit = if (isLimited || !telemetry.hasSignal) null else "dBm",
                 size = NumeralSize.TITLE_32,
                 color = fg
             )
@@ -405,7 +409,13 @@ fun LazyListScope.networkSimModuleItems(
                     NetRowDivider()
                     SpecRow(
                         label = "Signal dBm / ASU",
-                        value = "${telemetry.signalDbm} dBm · ${telemetry.signalAsu} asu",
+                        // W6.3: "—" when the signal is unreadable
+                        // (permission denied / no SIM), never "0 dBm · 0 asu".
+                        value = if (telemetry.hasSignal) {
+                            "${telemetry.signalDbm} dBm · ${telemetry.signalAsu} asu"
+                        } else {
+                            "—"
+                        },
                         testTag = "cell_row_signal",
                         availability = avail,
                         isLimitedAffected = true,
@@ -583,7 +593,10 @@ private fun CellTowerRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "ARFCN ${tower.arfcn} · PCI ${tower.pci} · RSRQ ${tower.rsrqDb} dB",
+                    // W6.3: WCDMA/GSM cells have no RSRQ — rsrqDb 0
+                    // means "not applicable", rendered as "—".
+                    text = "ARFCN ${tower.arfcn} · PCI ${tower.pci} · RSRQ " +
+                        if (tower.rsrqDb == 0) "—" else "${tower.rsrqDb} dB",
                     style = typography.label,
                     color = colors.muted,
                     maxLines = 1,

@@ -1,6 +1,10 @@
 package com.shabab.rubidium.ui.files
 
+import android.content.Context
+import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -39,7 +43,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,7 +58,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.model.BrowserFilterMode
 import com.shabab.rubidium.data.model.FileNode
 import com.shabab.rubidium.data.model.FileType
@@ -91,9 +94,23 @@ fun FileBrowserScreen(
     onShowUndoSnackbar: (message: String, actionLabel: String, onAction: () -> Unit) -> Unit,
     modifier: Modifier = Modifier,
     hasAllFilesAccess: Boolean = true,
-    onRequestAllFilesPermission: (() -> Unit)? = null
+    onRequestAllFilesPermission: (() -> Unit)? = null,
+    /** W8.2 — navigates to the W7.7 APK inspector with the tapped APK's path. */
+    onOpenApkInspector: ((String) -> Unit)? = null
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    // W8.1 — the index meta is the truth about the permission: once the
+    // user grants all-files access in Settings and returns, the param
+    // (re-read on recomposition) flips true while the meta still says
+    // limited, so the index rebuilds once to pick up the full walk.
+    val indexLimited = uiState.indexMeta?.limited
+    val effectiveHasAllFilesAccess = if (indexLimited != null) !indexLimited else hasAllFilesAccess
+    LaunchedEffect(hasAllFilesAccess, indexLimited) {
+        if (hasAllFilesAccess && indexLimited == true) {
+            viewModel.retry()
+        }
+    }
     val colors = RubidiumTheme.colors
     val radii = RubidiumTheme.radii
     val spacing = RubidiumTheme.spacing
@@ -102,7 +119,7 @@ fun FileBrowserScreen(
     val triggerHaptic = rememberInstrumentHaptic()
     val accent = colors.filesHue
 
-    val isSelecting = hasAllFilesAccess && uiState.selectedIds.isNotEmpty()
+    val isSelecting = effectiveHasAllFilesAccess && uiState.selectedIds.isNotEmpty()
     LaunchedEffect(isSelecting) {
         onSelectionModeChanged(isSelecting)
     }
@@ -118,6 +135,15 @@ fun FileBrowserScreen(
                     event.message,
                     "Undo"
                 ) { viewModel.undoDelete(event.undoToken) }
+                is FilesEvent.ShareFiles -> shareFiles(context, event.nodes, onShowSnackbar)
+                is FilesEvent.OpenWith -> openWith(context, event.node, onShowSnackbar)
+                is FilesEvent.OpenApkInspector -> {
+                    if (onOpenApkInspector != null) {
+                        onOpenApkInspector(event.path)
+                    } else {
+                        onShowSnackbar("APK inspector is not available here")
+                    }
+                }
             }
         }
     }
@@ -140,7 +166,24 @@ fun FileBrowserScreen(
     val siblingImages = remember(visibleItems) {
         visibleItems.filter { it.type == FileType.IMAGE }
     }
-    val itemBounds = remember { mutableStateMapOf<String, Rect>() }
+    // Folder child counts, computed once per node list (2026-12-07):
+    // the grid/list rows used to run allNodes.count { ... } per folder
+    // row per recomposition — O(allNodes) per visible folder.
+    val childCounts = remember(allNodes) {
+        allNodes.groupingBy { it.parentId }.eachCount()
+    }
+    // Grid rows, chunked once per visible list (2026-12-07): chunked(2)
+    // used to allocate a fresh list-of-lists on every recomposition.
+    // The row key stays membership-based (joinToString of the node
+    // ids): a first-id-only key would misidentify rows when an item
+    // is inserted above them and shift every row below it.
+    val chunkedRows = remember(visibleItems) { visibleItems.chunked(2) }
+    // Plain map, NOT snapshot state (2026-12-07): written from
+    // onGloballyPositioned during the layout pass and read only by
+    // the drag-select gesture — same reason as ScreenshotsScreen's
+    // itemBounds (snapshot writes during layout schedule a
+    // recomposition on every layout pass of every tile).
+    val itemBounds = remember { mutableMapOf<String, Rect>() }
 
     val hasOverlayOpen = uiState.readerTarget != null ||
         uiState.pasteProgress != null ||
@@ -155,7 +198,7 @@ fun FileBrowserScreen(
     BackHandler(
         enabled = hasOverlayOpen ||
             isSelecting ||
-            (hasAllFilesAccess && uiState.browserMode == BrowserFilterMode.DIRECTORY && breadcrumbs.size > 1)
+            (effectiveHasAllFilesAccess && uiState.browserMode == BrowserFilterMode.DIRECTORY && breadcrumbs.size > 1)
     ) {
         when {
             uiState.readerTarget != null -> viewModel.closeReader()
@@ -174,13 +217,13 @@ fun FileBrowserScreen(
         }
     }
 
-    val headerTitle = if (!hasAllFilesAccess) {
+    val headerTitle = if (!effectiveHasAllFilesAccess) {
         "File Browser"
     } else when (uiState.browserMode) {
         BrowserFilterMode.DIRECTORY -> breadcrumbs.lastOrNull()?.name ?: uiState.selectedVolume.label
         else -> uiState.browserMode.label
     }
-    val headerOverline = if (!hasAllFilesAccess) {
+    val headerOverline = if (!effectiveHasAllFilesAccess) {
         "Permission required"
     } else {
         "${visibleItems.size} items · ${uiState.sortField.label} ${uiState.sortDirection.label}"
@@ -188,7 +231,7 @@ fun FileBrowserScreen(
     val handleBack = {
         if (isSelecting) {
             viewModel.clearSelection()
-        } else if (hasAllFilesAccess && uiState.browserMode == BrowserFilterMode.DIRECTORY && breadcrumbs.size > 1) {
+        } else if (effectiveHasAllFilesAccess && uiState.browserMode == BrowserFilterMode.DIRECTORY && breadcrumbs.size > 1) {
             viewModel.jumpToBreadcrumb(breadcrumbs[breadcrumbs.size - 2].id)
         } else {
             onBack()
@@ -206,7 +249,7 @@ fun FileBrowserScreen(
             onClick = handleBack
         )
     }
-    val headerTrailing: (@Composable () -> Unit)? = if (hasAllFilesAccess && uiState.browserMode == BrowserFilterMode.DIRECTORY) {
+    val headerTrailing: (@Composable () -> Unit)? = if (effectiveHasAllFilesAccess && uiState.browserMode == BrowserFilterMode.DIRECTORY) {
         {
             ShapeTile(
                 icon = Icons.Rounded.CreateNewFolder,
@@ -222,7 +265,7 @@ fun FileBrowserScreen(
         null
     }
 
-    val stickyBreadcrumbs: (@Composable () -> Unit)? = if (hasAllFilesAccess) {
+    val stickyBreadcrumbs: (@Composable () -> Unit)? = if (effectiveHasAllFilesAccess) {
         {
             val breadcrumbScroll = rememberScrollState()
             LaunchedEffect(breadcrumbs.size, uiState.browserMode) {
@@ -341,7 +384,7 @@ fun FileBrowserScreen(
             stickySubHeader = stickyBreadcrumbs,
             modifier = modifier
         ) {
-            if (!hasAllFilesAccess) {
+            if (!effectiveHasAllFilesAccess) {
                 item(key = "browser_permission_needed") {
                     NeedsAccessRow(
                         permissionTitle = "All files access",
@@ -483,7 +526,6 @@ fun FileBrowserScreen(
                         )
                     }
                 } else if (uiState.isGridMode) {
-                    val chunkedRows = visibleItems.chunked(2)
                     items(
                         items = chunkedRows,
                         key = { row -> row.joinToString("_") { "grid_${it.id}" } }
@@ -497,7 +539,7 @@ fun FileBrowserScreen(
                             rowNodes.forEach { node ->
                                 val selected = node.id in uiState.selectedIds
                                 val childCount = if (node.type == FileType.FOLDER) {
-                                    allNodes.count { it.parentId == node.id }
+                                    childCounts[node.id] ?: 0
                                 } else 0
                                 BrowserGridCard(
                                     node = node,
@@ -534,11 +576,15 @@ fun FileBrowserScreen(
                 } else {
                     items(
                         items = visibleItems,
-                        key = { it.id }
+                        key = { it.id },
+                        // Fluidity (2026-12-07): folder rows and file
+                        // rows are different compositions; the type tag
+                        // keeps their reuse pools separate.
+                        contentType = { it.type }
                     ) { node ->
                         val selected = node.id in uiState.selectedIds
                         val childCount = if (node.type == FileType.FOLDER) {
-                            allNodes.count { it.parentId == node.id }
+                            childCounts[node.id] ?: 0
                         } else 0
                         BrowserListRow(
                             node = node,
@@ -568,7 +614,7 @@ fun FileBrowserScreen(
             }
         }
 
-        val showClipboardCapsule = hasAllFilesAccess && uiState.clipboard != null && !isSelecting
+        val showClipboardCapsule = effectiveHasAllFilesAccess && uiState.clipboard != null && !isSelecting
         OverlayActionCapsule(visible = isSelecting || showClipboardCapsule) {
             if (isSelecting) {
                 val selectedBytes = remember(allNodes, uiState.selectedIds) {
@@ -623,8 +669,14 @@ fun FileBrowserScreen(
     }
 
     uiState.detailsNode?.let { node ->
+        val folderStats = if (node.type == FileType.FOLDER) {
+            FilesViewModel.folderSubtreeCountAndSize(allNodes, node.id)
+        } else {
+            null
+        }
         FileDetailsSheet(
             node = node,
+            folderStats = folderStats,
             onDismiss = viewModel::closeDetails
         )
     }
@@ -894,5 +946,82 @@ private fun BrowserGridCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+/**
+ * W8.2 — shares files via ACTION_SEND(_MULTIPLE) with FileProvider URIs.
+ * Folders are rejected upstream (ViewModel: "compress to a zip first")
+ * and the 200-file cap is enforced upstream too. A file that no longer
+ * exists is skipped; if none remain, a message is shown instead of an
+ * empty chooser.
+ */
+private fun shareFiles(
+    context: Context,
+    nodes: List<FileNode>,
+    onShowSnackbar: (String) -> Unit
+) {
+    val files = nodes.mapNotNull { node ->
+        java.io.File(node.path).takeIf { it.isFile }
+    }
+    if (files.isEmpty()) {
+        onShowSnackbar("Nothing to share — the selected files no longer exist")
+        return
+    }
+    val authority = "${context.packageName}.fileprovider"
+    val uris = files.mapNotNull { file ->
+        runCatching { FileProvider.getUriForFile(context, authority, file) }.getOrNull()
+    }
+    if (uris.isEmpty()) {
+        onShowSnackbar("Could not share these files")
+        return
+    }
+    runCatching {
+        val intent = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = nodes.first().mimeType
+                putExtra(Intent.EXTRA_STREAM, uris.first())
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "*/*"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+            }
+        }.apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val title = if (uris.size == 1) "Share ${nodes.first().name}" else "Share ${uris.size} files"
+        context.startActivity(Intent.createChooser(intent, title))
+    }.onFailure {
+        onShowSnackbar("Could not share these files")
+    }
+}
+
+/**
+ * W8.2 — opens one file in the system app for its MIME type
+ * (ACTION_VIEW + FileProvider URI + chooser). The ViewModel routes
+ * APKs to the inspector and text/images to the in-app viewers, so
+ * this only sees the "other" types (PDF, video, audio, …).
+ */
+private fun openWith(context: Context, node: FileNode, onShowSnackbar: (String) -> Unit) {
+    val file = java.io.File(node.path)
+    if (!file.isFile) {
+        onShowSnackbar("This file no longer exists")
+        return
+    }
+    val uri = runCatching {
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    }.getOrNull() ?: run {
+        onShowSnackbar("Could not open ${node.name}")
+        return
+    }
+    runCatching {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, node.mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Open ${node.name} with…"))
+    }.onFailure {
+        onShowSnackbar("No app can open ${node.name}")
     }
 }

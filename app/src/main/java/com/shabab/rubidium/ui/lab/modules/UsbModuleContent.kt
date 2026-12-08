@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import com.shabab.rubidium.data.model.LabAvailability
+import com.shabab.rubidium.data.model.UsbAccessoryEntry
 import com.shabab.rubidium.data.model.UsbPeripheralEntry
 import com.shabab.rubidium.data.model.UsbPortMode
 import com.shabab.rubidium.data.model.UsbTelemetry
@@ -83,7 +84,10 @@ fun UsbPlateHero(
     }
     Spacer(Modifier.height(spacing.xs))
     Text(
-        text = "${usb.role} · ${usb.chargingProtocol}",
+        // W6.5: when the role is the "not reported" Limited string the
+        // hero shows only the charging protocol (the full sentence
+        // would truncate and hide it).
+        text = if (usb.roleLimited) usb.chargingProtocol else "${usb.role} · ${usb.chargingProtocol}",
         style = typography.label,
         color = colors.mutedOn(colors.hardwareHue, fg)
     )
@@ -109,18 +113,24 @@ fun LazyListScope.usbModuleItems(
                 variant = InkButtonVariant.INK,
                 icon = Icons.Rounded.Usb,
                 onClick = {
+                    // W6.5: try the USB settings screen first, fall back
+                    // to Device info; both guarded by resolveActivity.
+                    val pm = context.packageManager
+                    val usbSettings = Intent("android.settings.USB_SETTINGS")
+                    val target = if (usbSettings.resolveActivity(pm) != null) {
+                        usbSettings
+                    } else {
+                        Intent(Settings.ACTION_DEVICE_INFO_SETTINGS)
+                    }
                     val launched = runCatching {
                         context.startActivity(
-                            Intent(Settings.ACTION_DEVICE_INFO_SETTINGS)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            target.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         )
                         true
                     }.getOrDefault(false)
-                    if (!launched) {
-                        onShowToast("Opening USB preferences")
-                    } else {
-                        onShowToast("USB preferences opened")
-                    }
+                    onShowToast(
+                        if (launched) "USB preferences opened" else "Could not open USB preferences"
+                    )
                 },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -136,7 +146,7 @@ fun LazyListScope.usbModuleItems(
         SpecGroup(
             title = "USB Port & Power Negotiation",
             infoTitle = "USB-C & Power Delivery",
-            infoBody = "USB controller version and PD voltage/current telemetry rely on sysfs / battery HAL estimates on unprivileged builds.",
+            infoBody = "USB version is not reported to apps; charging volts/amps come from the live battery reading.",
             onOpenInfo = onOpenInfo,
             testTag = "usb_group_port"
         ) {
@@ -182,9 +192,9 @@ fun LazyListScope.usbModuleItems(
                 availability = avail,
                 alwaysMarkLimited = true,
                 isLimitedAffected = true,
-                infoExplanation = "Hardware PHY speed (USB 3.2 Gen 1) is inferred from controller descriptors.",
+                infoExplanation = "Android doesn't report the USB version to apps.",
                 onInfoClick = {
-                    onOpenInfo("USB Version (Limited)", "USB 3.2 Gen 1 capability is inferred from sysfs/port descriptors.")
+                    onOpenInfo("USB Version (Limited)", "Android doesn't report the USB version to apps.")
                 },
                 onCopyFeedback = onShowToast
             )
@@ -209,6 +219,52 @@ fun LazyListScope.usbModuleItems(
                     text = if (usb.otgHostSupported) "Supported" else "Not supported",
                     hue = if (usb.otgHostSupported) colors.cleanHue else colors.well,
                     testTag = "usb_otg_pill"
+                )
+            }
+            UsbRowDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = spacing.sm, vertical = spacing.xs),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "USB accessory support",
+                    style = typography.label,
+                    color = colors.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(spacing.sm))
+                LabPill(
+                    text = if (usb.accessorySupported) "Supported" else "Not supported",
+                    hue = if (usb.accessorySupported) colors.cleanHue else colors.well,
+                    testTag = "usb_accessory_pill"
+                )
+            }
+            UsbRowDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = spacing.sm, vertical = spacing.xs),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "USB debugging",
+                    style = typography.label,
+                    color = colors.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(spacing.sm))
+                LabPill(
+                    text = if (usb.adbActive) "Active" else "Off",
+                    hue = if (usb.adbActive) colors.warn else colors.well,
+                    testTag = "usb_adb_pill"
                 )
             }
             UsbRowDivider()
@@ -251,26 +307,24 @@ fun LazyListScope.usbModuleItems(
         }
     }
 
-    item(key = "usb_haptics_group") {
-        SpecGroup(
-            title = "Actuator & Alternate Modes",
-            testTag = "usb_group_haptics"
-        ) {
-            SpecRow(
-                label = "Haptic actuator",
-                value = usb.hapticsSummary,
-                testTag = "usb_row_haptics",
-                availability = avail,
-                onCopyFeedback = onShowToast
-            )
-            UsbRowDivider()
-            SpecRow(
-                label = "DisplayPort Alt Mode",
-                value = "1.4 up to 4K60 over USB-C",
-                testTag = "usb_row_dp_alt",
-                availability = avail,
-                onCopyFeedback = onShowToast
-            )
+    if (usb.accessories.isNotEmpty()) {
+        item(key = "usb_accessories_group") {
+            SpecGroup(
+                title = "Accessories (${usb.accessories.size})",
+                infoTitle = "USB Accessories",
+                infoBody = "Accessories attached in accessory mode (e.g. docks, audio accessories).",
+                onOpenInfo = onOpenInfo,
+                testTag = "usb_group_accessories"
+            ) {
+                usb.accessories.forEachIndexed { idx, accessory ->
+                    if (idx > 0) UsbRowDivider()
+                    UsbAccessorySection(
+                        accessory = accessory,
+                        availability = avail,
+                        onShowToast = onShowToast
+                    )
+                }
+            }
         }
     }
 }
@@ -332,7 +386,9 @@ private fun UsbPeripheralSection(
                     compact = true,
                     onClick = {
                         onGrantAccess()
-                        onShowToast("USB permission granted for ${device.name} (UI only)")
+                        // W6.5: real UsbManager request in real mode —
+                        // the system dialog asks; grant is not instant.
+                        onShowToast("USB permission requested for ${device.name}")
                     }
                 )
             }
@@ -354,6 +410,47 @@ private fun UsbPeripheralSection(
             alwaysMarkLimited = true,
             isLimitedAffected = true,
             isSensitive = true,
+            onCopyFeedback = onShowToast
+        )
+    }
+}
+
+@Composable
+private fun UsbAccessorySection(
+    accessory: UsbAccessoryEntry,
+    availability: LabAvailability,
+    onShowToast: (String) -> Unit
+) {
+    val colors = RubidiumTheme.colors
+    val spacing = RubidiumTheme.spacing
+    val typography = RubidiumTheme.typography
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = spacing.xs),
+        verticalArrangement = Arrangement.spacedBy(spacing.xs)
+    ) {
+        Text(
+            text = accessory.model,
+            style = typography.panelTitle,
+            color = colors.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = spacing.sm)
+        )
+        SpecRow(
+            label = "Manufacturer",
+            value = accessory.manufacturer,
+            testTag = "usb_accessory_mfg",
+            availability = availability,
+            onCopyFeedback = onShowToast
+        )
+        SpecRow(
+            label = "Version",
+            value = accessory.version,
+            testTag = "usb_accessory_version",
+            availability = availability,
             onCopyFeedback = onShowToast
         )
     }

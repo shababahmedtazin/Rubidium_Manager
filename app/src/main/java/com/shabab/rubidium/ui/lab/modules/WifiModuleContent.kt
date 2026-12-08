@@ -1,5 +1,10 @@
 package com.shabab.rubidium.ui.lab.modules
 
+import android.Manifest
+import android.content.Intent
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +26,10 @@ import androidx.compose.material.icons.rounded.WifiFind
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +44,7 @@ import com.shabab.rubidium.data.model.WifiTelemetry
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.BarChart
 import com.shabab.rubidium.ui.design.components.Chip
+import com.shabab.rubidium.ui.design.components.EmptyState
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
 import com.shabab.rubidium.ui.design.components.Numeral
@@ -51,6 +61,9 @@ import com.shabab.rubidium.ui.design.modifiers.inkPressable
 import com.shabab.rubidium.ui.design.modifiers.rememberInstrumentHaptic
 
 private val wifiBandOptions = listOf("2.4 GHz", "5 GHz", "6 GHz")
+
+/** W6.1 — Scan button cooldown (prompt step 8). */
+private const val SCAN_COOLDOWN_MILLIS = 2_000L
 
 @Composable
 fun WifiPlateHero(
@@ -140,15 +153,97 @@ fun LazyListScope.wifiModuleItems(
 
     if (!wifi.hasNearbyPermission && wifi.availability is LabAvailability.Available) {
         item(key = "wifi_local_permission_banner") {
+            // W6.1 — the system dialog is launched from here, not from the
+            // repository: FINE_LOCATION is the primary (it is the
+            // permission that un-redacts SSIDs), NEARBY_WIFI_DEVICES the
+            // fallback. The repository re-reads the live state on the next
+            // tick; onGrantPermission is only the fake's flag flip.
+            val permissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestMultiplePermissions()
+            ) { results ->
+                val granted = results.values.any { it }
+                if (granted) {
+                    onGrantPermission()
+                    onShowToast("Wi-Fi permission granted")
+                } else {
+                    onShowToast("Permission denied — link speed and capabilities still work")
+                }
+            }
             AvailabilityBanner(
                 availability = LabAvailability.NeedsPermission(
                     permissionType = "Nearby Wi-Fi devices / location",
-                    reason = "SSID, BSSID, and nearby scan names stay masked until location or nearby-device access is granted.",
+                    reason = "Android needs this to show Wi-Fi names — SSID, BSSID, and nearby scan names stay masked until location or nearby-device access is granted.",
                     worksWithoutIt = "Link speed, standard, channel width, and Wi-Fi capabilities remain visible."
                 ),
-                onGrantPermission = onGrantPermission,
+                onGrantPermission = {
+                    permissionLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.NEARBY_WIFI_DEVICES
+                        )
+                    )
+                },
                 testTag = "wifi_permission_banner"
             )
+        }
+    }
+
+    // W6.1 — Wi-Fi off: EmptyState with a button to the Wi-Fi settings panel.
+    if (!wifi.wifiEnabled) {
+        item(key = "wifi_off_state") {
+            val context = LocalContext.current
+            EmptyState(
+                title = "Wi-Fi is off",
+                subtitle = "Turn Wi-Fi on to see connection details, nearby networks and the channel graph. Capabilities below do not need Wi-Fi.",
+                accentColor = RubidiumTheme.colors.hardwareHue,
+                actionLabel = "Turn on Wi-Fi",
+                actionTestTag = "wifi_open_settings_btn",
+                onAction = {
+                    runCatching {
+                        context.startActivity(Intent(Settings.Panel.ACTION_WIFI))
+                    }.onFailure {
+                        onShowToast("Could not open Wi-Fi settings")
+                    }
+                }
+            )
+        }
+    }
+
+    // W6.1 — location services off: scan results need them on some devices.
+    if (wifi.wifiEnabled && !wifi.locationEnabled && wifi.hasNearbyPermission) {
+        item(key = "wifi_location_off_banner") {
+            val context = LocalContext.current
+            val colors = RubidiumTheme.colors
+            val spacing = RubidiumTheme.spacing
+            val typography = RubidiumTheme.typography
+            Panel(testTag = "wifi_location_off_panel") {
+                Column(verticalArrangement = Arrangement.spacedBy(spacing.xs)) {
+                    Text(
+                        text = "Location services are off",
+                        style = typography.panelTitle,
+                        color = colors.ink
+                    )
+                    Text(
+                        text = "Android needs location services on for Wi-Fi scan results on some devices. Connection details still work.",
+                        style = typography.body,
+                        color = colors.muted
+                    )
+                    InkButton(
+                        text = "Open location settings",
+                        testTag = "wifi_location_settings_btn",
+                        variant = InkButtonVariant.INK,
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                                )
+                            }.onFailure {
+                                onShowToast("Could not open location settings")
+                            }
+                        }
+                    )
+                }
+            }
         }
     }
 
@@ -157,6 +252,12 @@ fun LazyListScope.wifiModuleItems(
         val colors = RubidiumTheme.colors
         val spacing = RubidiumTheme.spacing
         val triggerHaptic = rememberInstrumentHaptic()
+        // W6.1 — Scan is disabled for 2 s after use (Android throttles
+        // scans to 4 per 2 minutes; the 1 Hz telemetry tick recomposes
+        // this panel, so the button re-enables on the next tick).
+        var lastScanClickMillis by remember { mutableLongStateOf(0L) }
+        val scanCoolingDown =
+            System.currentTimeMillis() - lastScanClickMillis < SCAN_COOLDOWN_MILLIS
 
         Panel(testTag = "wifi_actions_panel") {
             FlowRow(
@@ -170,9 +271,24 @@ fun LazyListScope.wifiModuleItems(
                     variant = InkButtonVariant.SIGNAL,
                     hue = colors.hardwareHue,
                     icon = Icons.Rounded.WifiFind,
+                    enabled = !scanCoolingDown,
                     onClick = {
-                        onScan()
-                        onShowToast("Scanned ${wifi.nearbyNetworks.size} nearby Wi-Fi networks")
+                        lastScanClickMillis = System.currentTimeMillis()
+                        if (!wifi.wifiEnabled) {
+                            onShowToast("Wi-Fi is off — turn it on to scan")
+                        } else {
+                            // The attempt is always made: the throttle flag
+                            // only clears on a successful scan, so skipping
+                            // the call when throttled would deadlock it.
+                            // The toast reflects the previous attempt; the
+                            // list visibly refreshes (or not) on the next tick.
+                            onScan()
+                            if (wifi.scanThrottled) {
+                                onShowToast("Android limits scans; showing latest results")
+                            } else {
+                                onShowToast("Scan requested")
+                            }
+                        }
                     }
                 )
                 InkButton(
@@ -304,7 +420,11 @@ fun LazyListScope.wifiModuleItems(
             WifiRowDivider()
             SpecRow(
                 label = "Frequency",
-                value = "${wifi.frequencyMhz} MHz (${wifi.activeBand})",
+                value = if (wifi.frequencyMhz > 0) {
+                    "${wifi.frequencyMhz} MHz (${wifi.activeBand})"
+                } else {
+                    "—"
+                },
                 testTag = "wifi_row_frequency",
                 availability = avail,
                 onCopyFeedback = onShowToast
@@ -329,7 +449,7 @@ fun LazyListScope.wifiModuleItems(
             WifiRowDivider()
             SpecRow(
                 label = "Channel",
-                value = "Channel ${wifi.channel}",
+                value = if (wifi.channel > 0) "Channel ${wifi.channel}" else "—",
                 testTag = "wifi_row_channel",
                 availability = avail,
                 onCopyFeedback = onShowToast

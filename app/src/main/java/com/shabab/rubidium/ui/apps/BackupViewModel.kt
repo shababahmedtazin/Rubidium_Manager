@@ -7,7 +7,7 @@ import com.shabab.rubidium.data.AppRepository
 import com.shabab.rubidium.data.model.AppBackupRecord
 import com.shabab.rubidium.data.model.AppRecord
 import com.shabab.rubidium.data.model.AutoBackupSchedule
-import com.shabab.rubidium.data.model.BackupDestination
+import com.shabab.rubidium.data.model.BackupDestinationState
 import com.shabab.rubidium.data.model.BackupFrequency
 import com.shabab.rubidium.data.model.BackupProgressState
 import com.shabab.rubidium.data.model.BackupUndoToken
@@ -31,6 +31,9 @@ enum class BackupTab(val label: String) {
 sealed interface BackupEvent {
     data class ShowMessage(val message: String) : BackupEvent
     data class ShowUndo(val message: String, val token: BackupUndoToken) : BackupEvent
+    /** W10.2 — share a backup's base.apk (FileProvider URIs). */
+    data class ShareBackup(val uris: List<android.net.Uri>, val fileNames: List<String>) :
+        BackupEvent
 }
 
 data class BackupUiState(
@@ -41,7 +44,10 @@ data class BackupUiState(
     val checkedPackages: Set<String> = emptySet(),
     val apkOnly: Boolean = false,
     val includeSplits: Boolean = true,
-    val destination: BackupDestination = BackupDestination.INTERNAL,
+    /** W10.2 — the picked backup folder (SAF tree or plain path). */
+    val destination: BackupDestinationState = BackupDestinationState(),
+    /** W10.2 — last folder-validation failure, or null when valid/unchecked. */
+    val destinationError: String? = null,
     val progress: BackupProgressState? = null,
     val pendingDeleteBackup: AppBackupRecord? = null
 ) {
@@ -64,7 +70,7 @@ private data class BackupTransient(
     val checkedPackages: Set<String> = emptySet(),
     val apkOnly: Boolean = false,
     val includeSplits: Boolean = true,
-    val destination: BackupDestination = BackupDestination.INTERNAL,
+    val destinationError: String? = null,
     val progress: BackupProgressState? = null,
     val pendingDeleteBackup: AppBackupRecord? = null
 )
@@ -105,8 +111,9 @@ class BackupViewModel(
         repository.observeApps(),
         repository.observeBackups(),
         repository.observeAutoBackupSchedule(),
+        repository.observeBackupDestination(),
         transient
-    ) { apps, backups, schedule, trans ->
+    ) { apps, backups, schedule, destination, trans ->
         val validUserPkgs = ((apps as? ResourceState.Success)?.data ?: emptyList())
             .filter { !it.isSystem }
             .map { it.packageName }
@@ -119,7 +126,8 @@ class BackupViewModel(
             checkedPackages = trans.checkedPackages.intersect(validUserPkgs),
             apkOnly = trans.apkOnly,
             includeSplits = trans.includeSplits,
-            destination = trans.destination,
+            destination = destination,
+            destinationError = trans.destinationError,
             progress = trans.progress,
             pendingDeleteBackup = trans.pendingDeleteBackup
         )
@@ -131,6 +139,11 @@ class BackupViewModel(
 
     fun selectTab(tab: BackupTab) {
         transient.value = transient.value.copy(tab = tab)
+        if (tab == BackupTab.RESTORE) {
+            // Re-scan the destination folder so backups made outside
+            // the app (or recovered after a reinstall) appear.
+            viewModelScope.launch { repository.rescanBackups() }
+        }
     }
 
     fun togglePackage(packageName: String) {
@@ -153,8 +166,26 @@ class BackupViewModel(
         transient.value = transient.value.copy(includeSplits = enabled, apkOnly = !enabled)
     }
 
-    fun selectDestination(destination: BackupDestination) {
-        transient.value = transient.value.copy(destination = destination)
+    /**
+     * W10.2 — the screen already persisted the tree Uri (via
+     * takePersistableUriPermission) before calling this; the
+     * repository stores it and validates it is writable.
+     */
+    fun setBackupFolder(folderUri: String, folderName: String) {
+        viewModelScope.launch {
+            repository.setBackupFolder(folderUri, folderName)
+                .onSuccess {
+                    transient.value = transient.value.copy(destinationError = null)
+                }
+                .onFailure { err ->
+                    transient.value = transient.value.copy(
+                        destinationError = err.message ?: "Could not use this folder"
+                    )
+                    _events.emit(
+                        BackupEvent.ShowMessage(err.message ?: "Could not use this folder")
+                    )
+                }
+        }
     }
 
     fun startBackup() {
@@ -165,12 +196,18 @@ class BackupViewModel(
             }
             return
         }
+        if (!uiState.value.destination.hasDestination) {
+            viewModelScope.launch {
+                _events.emit(BackupEvent.ShowMessage("Choose a backup folder first"))
+            }
+            return
+        }
         backupJob?.cancel()
         backupJob = viewModelScope.launch {
             repository.runBackup(
                 packageNames = targets,
                 includeSplits = transient.value.includeSplits,
-                destination = transient.value.destination
+                destination = uiState.value.schedule.destination
             ).collect { progress ->
                 transient.value = transient.value.copy(progress = progress)
             }
@@ -184,13 +221,24 @@ class BackupViewModel(
 
     fun finishBackupToRestore() {
         transient.value = transient.value.copy(progress = null, tab = BackupTab.RESTORE)
+        viewModelScope.launch { repository.rescanBackups() }
     }
 
     fun restoreBackup(record: AppBackupRecord) {
         viewModelScope.launch {
-            repository.restoreBackup(record.id).onSuccess { msg ->
-                _events.emit(BackupEvent.ShowMessage(msg))
-            }
+            repository.restoreBackup(record.id)
+                .onSuccess { msg ->
+                    _events.emit(BackupEvent.ShowMessage(msg))
+                }
+                .onFailure { err ->
+                    // W10.2 bug fix: the old code swallowed restore
+                    // failures (onSuccess only) — a refused restore
+                    // (signer / downgrade / ABI / integrity) showed
+                    // nothing at all. The reason is the message now.
+                    _events.emit(
+                        BackupEvent.ShowMessage(err.message ?: "Restore failed")
+                    )
+                }
         }
     }
 
@@ -210,25 +258,46 @@ class BackupViewModel(
 
     fun deleteBackup(record: AppBackupRecord) {
         viewModelScope.launch {
-            repository.deleteBackup(record.id).onSuccess { token ->
-                _events.emit(
-                    BackupEvent.ShowUndo("Moved ${record.appName} backup to trash", token)
-                )
-            }
+            repository.deleteBackup(record.id)
+                .onSuccess { token ->
+                    _events.emit(
+                        BackupEvent.ShowUndo("Moved ${record.appName} backup to trash", token)
+                    )
+                }
+                .onFailure { err ->
+                    _events.emit(
+                        BackupEvent.ShowMessage(err.message ?: "Could not delete backup")
+                    )
+                }
         }
     }
 
     fun undoDeleteBackup(token: BackupUndoToken) {
         viewModelScope.launch {
-            repository.undoDeleteBackup(token).onSuccess {
-                _events.emit(BackupEvent.ShowMessage("Backup restored"))
-            }
+            repository.undoDeleteBackup(token)
+                .onSuccess {
+                    _events.emit(BackupEvent.ShowMessage("Backup restored"))
+                }
+                .onFailure { err ->
+                    _events.emit(
+                        BackupEvent.ShowMessage(err.message ?: "Could not undo the delete")
+                    )
+                }
         }
     }
 
+    /** W10.2 — shares the backup's base.apk (splits are not shared). */
     fun shareBackup(record: AppBackupRecord) {
         viewModelScope.launch {
-            _events.emit(BackupEvent.ShowMessage("Sharing ${record.appName} v${record.versionName} APK"))
+            repository.prepareBackupShare(record.id)
+                .onSuccess { prep ->
+                    _events.emit(BackupEvent.ShareBackup(prep.uris, prep.fileNames))
+                }
+                .onFailure { err ->
+                    _events.emit(
+                        BackupEvent.ShowMessage(err.message ?: "Could not share backup")
+                    )
+                }
         }
     }
 
@@ -244,15 +313,51 @@ class BackupViewModel(
         }
     }
 
-    fun setScheduleDestination(destination: BackupDestination) {
+    /** W10.2 — keep the newest N versions per app (1..10). */
+    fun setScheduleKeepLastVersions(keepLastN: Int) {
         viewModelScope.launch {
-            repository.updateAutoBackupSchedule { it.copy(destination = destination) }
+            repository.updateAutoBackupSchedule {
+                it.copy(keepLastVersions = keepLastN.coerceIn(1, 10))
+            }
+        }
+    }
+
+    /**
+     * W10.2 — All user apps vs Selected. Switching to Selected
+     * snapshots the packages currently checked on the Backup tab into
+     * the schedule, so auto-backup has a concrete list to work from.
+     */
+    fun setScheduleScopeAll(scopeAll: Boolean) {
+        viewModelScope.launch {
+            val selected = if (scopeAll) {
+                emptySet()
+            } else {
+                uiState.value.checkedPackages.ifEmpty {
+                    uiState.value.schedule.selectedPackages
+                }
+            }
+            repository.updateAutoBackupSchedule {
+                it.copy(scopeAll = scopeAll, selectedPackages = selected)
+            }
+        }
+    }
+
+    fun setScheduleRequireWifi(requireWifi: Boolean) {
+        viewModelScope.launch {
+            repository.updateAutoBackupSchedule { it.copy(requireWifi = requireWifi) }
+        }
+    }
+
+    fun setScheduleRequireCharging(requireCharging: Boolean) {
+        viewModelScope.launch {
+            repository.updateAutoBackupSchedule { it.copy(requireCharging = requireCharging) }
         }
     }
 
     fun retry() {
         viewModelScope.launch {
             repository.refresh(simulateError = false)
+            repository.rescanBackups()
         }
     }
 

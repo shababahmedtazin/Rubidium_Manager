@@ -24,7 +24,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
+import com.shabab.rubidium.R
+import com.shabab.rubidium.data.model.BatteryHealthSnapshot
+import com.shabab.rubidium.data.model.BatteryHealthVerdict
 import com.shabab.rubidium.data.model.BatteryTelemetry
 import com.shabab.rubidium.data.model.LabAvailability
 import com.shabab.rubidium.data.model.LabGroup
@@ -72,6 +74,10 @@ fun BatteryScreen(
     val telemetryState by viewModel.telemetryState.collectAsStateWithLifecycle()
     val isPaused by viewModel.isPaused.collectAsStateWithLifecycle()
     val availability by viewModel.availabilityState.collectAsStateWithLifecycle()
+    // W9.3 — session-estimated health; null until the health repo
+    // produces a snapshot. The rows below prefer it over sysfs.
+    val healthState by viewModel.healthState.collectAsStateWithLifecycle()
+    val healthSnapshot = (healthState as? ResourceState.Success)?.data
 
     val context = LocalContext.current
     val triggerHaptic = rememberInstrumentHaptic()
@@ -80,7 +86,7 @@ fun BatteryScreen(
     var showResetConfirm by rememberSaveable { mutableStateOf(false) }
     var infoSheetState by remember { mutableStateOf<Pair<String, String>?>(null) }
 
-    val moduleState: ResourceState<LabModuleSpec> = remember(telemetryState, availability, batteryTitle) {
+    val moduleState: ResourceState<LabModuleSpec> = remember(telemetryState, availability, healthSnapshot, batteryTitle) {
         when (val s = telemetryState) {
             ResourceState.Loading -> ResourceState.Loading
             is ResourceState.Error -> ResourceState.Error(s.message)
@@ -88,7 +94,8 @@ fun BatteryScreen(
                 buildBatteryModuleSpec(
                     name = batteryTitle,
                     telemetry = s.data,
-                    availability = availability
+                    availability = availability,
+                    health = healthSnapshot
                 )
             )
         }
@@ -183,7 +190,44 @@ fun BatteryScreen(
                         val spacing = RubidiumTheme.spacing
                         val sizes = RubidiumTheme.sizes
                         val typography = RubidiumTheme.typography
-                        val pillHue = if (telemetry.healthPercent >= 85) colors.cleanHue else colors.warn
+                        // W9.3 — the session-estimated health snapshot
+                        // wins over the sysfs gauge values when present.
+                        val w93HealthPercent = healthSnapshot?.healthPercent
+                        val healthText = when {
+                            w93HealthPercent != null ->
+                                "$w93HealthPercent% (${if (healthSnapshot.reportedByAndroid) "Reported by Android" else "Estimated"})"
+                            telemetry.healthPercent < 0 -> "—"
+                            else -> "${telemetry.healthPercent}% (Estimated)"
+                        }
+                        val pillHue = when (healthSnapshot?.verdict) {
+                            BatteryHealthVerdict.GOOD -> colors.cleanHue
+                            BatteryHealthVerdict.FAIR -> colors.filesHue
+                            BatteryHealthVerdict.REPLACE_SOON -> colors.danger
+                            null -> if (telemetry.healthPercent >= 85) colors.cleanHue else colors.warn
+                        }
+                        val pillText = healthSnapshot?.verdict?.label
+                            ?: telemetry.healthStateLabel
+                        val cyclesText = healthSnapshot?.chargeCycles?.let { "$it" }
+                            ?: if (telemetry.cycles < 0) "—" else "${telemetry.cycles}"
+                        val capacityText = when {
+                            healthSnapshot?.estimatedCapacityMah != null &&
+                                healthSnapshot.designCapacityMah != null ->
+                                "%,d mAh (%,d mAh design · Estimated)".format(
+                                    Locale.US,
+                                    healthSnapshot.estimatedCapacityMah,
+                                    healthSnapshot.designCapacityMah
+                                )
+                            healthSnapshot?.estimatedCapacityMah != null ->
+                                "%,d mAh (Estimated)".format(
+                                    Locale.US,
+                                    healthSnapshot.estimatedCapacityMah
+                                )
+                            telemetry.designCapacityMah < 0 -> "Unknown"
+                            else -> "%,d mAh (${telemetry.currentCapacityMah} mAh current · Estimated)".format(
+                                Locale.US,
+                                telemetry.designCapacityMah
+                            )
+                        }
                         val throttlingHue = if (telemetry.isThermallyThrottled) colors.danger else colors.cleanHue
 
                         SpecGroup(
@@ -221,7 +265,7 @@ fun BatteryScreen(
                                         color = colors.muted
                                     )
                                     Text(
-                                        text = if (isLimited) "—" else "${telemetry.healthPercent}% (Estimated)",
+                                        text = if (isLimited) "—" else healthText,
                                         style = typography.body,
                                         color = if (isLimited) colors.muted else colors.ink
                                     )
@@ -237,7 +281,7 @@ fun BatteryScreen(
                                     )
                                 } else {
                                     LabPill(
-                                        text = telemetry.healthStateLabel,
+                                        text = pillText,
                                         hue = pillHue,
                                         testTag = "battery_health_state_pill"
                                     )
@@ -282,20 +326,19 @@ fun BatteryScreen(
                             Box(Modifier.fillMaxWidth().height(sizes.segBarGap).background(colors.well))
                             SpecRow(
                                 label = "Cycle count",
-                                value = "${telemetry.cycles}",
+                                value = cyclesText,
                                 testTag = "battery_stat_cycles",
                                 availability = mod.availability,
+                                isLimitedAffected = true,
                                 onCopyFeedback = onShowSnackbar
                             )
                             Box(Modifier.fillMaxWidth().height(sizes.segBarGap).background(colors.well))
                             SpecRow(
-                                label = "Rated capacity (power profile, mAh)",
-                                value = "%,d mAh (${telemetry.currentCapacityMah} mAh current · Estimated)".format(
-                                    Locale.US,
-                                    telemetry.designCapacityMah
-                                ),
+                                label = "Rated capacity (mAh)",
+                                value = capacityText,
                                 testTag = "battery_stat_capacity",
                                 availability = mod.availability,
+                                isLimitedAffected = true,
                                 onCopyFeedback = onShowSnackbar
                             )
                             Box(Modifier.fillMaxWidth().height(sizes.segBarGap).background(colors.well))
@@ -469,9 +512,9 @@ fun BatteryScreen(
 
     if (showResetConfirm) {
         BatteryResetStatsConfirmDialog(
-            onConfirm = {
+            onConfirm = { clearHealthHistory ->
                 showResetConfirm = false
-                viewModel.resetSessionStats()
+                viewModel.resetSessionStats(clearHealthHistory)
                 onShowSnackbar("Battery session stats reset")
             },
             onDismiss = { showResetConfirm = false }
@@ -490,10 +533,33 @@ fun BatteryScreen(
 private fun buildBatteryModuleSpec(
     name: String,
     telemetry: BatteryTelemetry,
-    availability: LabAvailability
+    availability: LabAvailability,
+    health: BatteryHealthSnapshot? = null
 ): LabModuleSpec {
     val pct = telemetry.levelPercent.roundToInt()
     val watts = String.format(Locale.US, "%.1f", telemetry.chargeWatts)
+    // Slice 0 step 4: the fuel gauge does not expose health / cycles /
+    // capacity on every device (-1). The copy/export spec never prints -1.
+    // W9.3 — the session-estimated health snapshot wins when present.
+    val healthLabel = health?.verdict?.label ?: telemetry.healthStateLabel
+    val healthText = when {
+        health?.healthPercent != null ->
+            "$healthLabel (${health.healthPercent}% ${if (health.reportedByAndroid) "Reported by Android" else "Estimated"})"
+        telemetry.healthPercent < 0 -> "$healthLabel (Unknown)"
+        else -> "$healthLabel (${telemetry.healthPercent}% Estimated)"
+    }
+    val cyclesText = health?.chargeCycles?.let { "$it" }
+        ?: if (telemetry.cycles < 0) "Unknown" else "${telemetry.cycles}"
+    val capacityText = when {
+        health?.estimatedCapacityMah != null && health.designCapacityMah != null ->
+            "%,d mAh (%,d mAh design · Estimated)".format(
+                Locale.US, health.estimatedCapacityMah, health.designCapacityMah
+            )
+        health?.estimatedCapacityMah != null ->
+            "%,d mAh (Estimated)".format(Locale.US, health.estimatedCapacityMah)
+        telemetry.designCapacityMah < 0 -> "Unknown"
+        else -> "%,d mAh (Estimated)".format(Locale.US, telemetry.designCapacityMah)
+    }
     return LabModuleSpec(
         id = "battery",
         name = name,
@@ -504,17 +570,17 @@ private fun buildBatteryModuleSpec(
         heroValue = "$pct",
         heroUnit = "%",
         heroSubtitle = "${watts} W · ${telemetry.chargerTypeDetail}",
-        shortSummary = "$pct% · ${watts} W · ${telemetry.cycles} cycles",
+        shortSummary = "$pct% · ${watts} W · $cyclesText cycles",
         specGroups = listOf(
             LabSpecGroupData(
                 id = "bat_health",
                 title = "Health & Cell",
                 rows = listOf(
                     LabSpecEntry("bat_level", "Level", "$pct%"),
-                    LabSpecEntry("bat_health_pct", "Health status", "${telemetry.healthStateLabel} (${telemetry.healthPercent}% Estimated)"),
+                    LabSpecEntry("bat_health_pct", "Health status", healthText),
                     LabSpecEntry("bat_throttle", "Thermal throttling status", telemetry.thermalThrottlingStatus),
-                    LabSpecEntry("bat_cycles", "Cycle count", "${telemetry.cycles}"),
-                    LabSpecEntry("bat_capacity", "Rated capacity (power profile, mAh)", "%,d mAh (Estimated)".format(Locale.US, telemetry.designCapacityMah)),
+                    LabSpecEntry("bat_cycles", "Cycle count", cyclesText),
+                    LabSpecEntry("bat_capacity", "Rated capacity (mAh)", capacityText),
                     LabSpecEntry("bat_temp", "Temperature", Formatters.formatCelsius(telemetry.tempC)),
                     LabSpecEntry("bat_tech", "Technology", telemetry.technology)
                 )

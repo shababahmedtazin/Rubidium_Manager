@@ -1,7 +1,7 @@
 package com.shabab.rubidium.ui.design.ambient
 
 import android.util.Log
-import com.example.BuildConfig
+import com.shabab.rubidium.BuildConfig
 import com.shabab.rubidium.data.model.AmbientKind
 import kotlin.math.max
 import kotlin.math.min
