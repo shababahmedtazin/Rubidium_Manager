@@ -4,10 +4,11 @@ plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.kotlin.serialization)
+  alias(libs.plugins.google.devtools.ksp)
 }
 
 android {
-  namespace = "com.example"
+  namespace = "com.shabab.rubidium"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
@@ -21,24 +22,45 @@ android {
   }
 
   // Standard release/debug signing (no AI Studio managed config).
+  // Debug uses AGP's default auto-generated debug keystore
+  // (~/.android/debug.keystore) — no keystore file is committed to
+  // this repo, so no custom debug signing config is defined here.
   signingConfigs {
-    create("debugConfig") {
-      storeFile = file("${rootDir}/debug.keystore")
-      storePassword = "android"
-      keyAlias = "androiddebugkey"
-      keyPassword = "android"
+    // W10.6 — release signing PLACEHOLDER. A real release keystore
+    // lives on Shabab's PC, never in this repo: set the env vars
+    // before running assembleRelease there, e.g.
+    //   RUBIDIUM_RELEASE_KEYSTORE=$HOME/.keystores/rubidium.jks
+    //   RUBIDIUM_RELEASE_KEYSTORE_PASSWORD=… RUBIDIUM_RELEASE_KEY_ALIAS=rubidium
+    //   RUBIDIUM_RELEASE_KEY_PASSWORD=…
+    // Until the keystore exists the release build stays unsigned
+    // (no signingConfig is assigned to the release build type below);
+    // do NOT point this at the debug keystore.
+    create("release") {
+      val keystorePath = System.getenv("RUBIDIUM_RELEASE_KEYSTORE")
+      if (!keystorePath.isNullOrBlank()) {
+        storeFile = file(keystorePath)
+        storePassword = System.getenv("RUBIDIUM_RELEASE_KEYSTORE_PASSWORD")
+        keyAlias = System.getenv("RUBIDIUM_RELEASE_KEY_ALIAS") ?: "rubidium"
+        keyPassword = System.getenv("RUBIDIUM_RELEASE_KEY_PASSWORD")
+      }
     }
   }
 
+  // Release must NOT sign with the debug keystore (Slice 0). A real release
+  // keystore is a W10.6 / release-readiness decision; until then release
+  // builds are unsigned. Debug uses AGP's default debug signing config
+  // (auto-generated ~/.android/debug.keystore), so no signingConfig is
+  // assigned to the debug build type.
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      // W10.6 — R8 on for release (keep rules in proguard-rules.pro).
+      // shrinkResources stays OFF for now: Compose + the asset-driven
+      // catalogs (devices.json / reference_specs.json / tac_db.csv)
+      // have not had a resource-shrink proof run yet.
+      isMinifyEnabled = true
+      isShrinkResources = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = signingConfigs.getByName("debugConfig")
-    }
-    debug {
-      signingConfig = signingConfigs.getByName("debugConfig")
     }
   }
   compileOptions {
@@ -48,6 +70,11 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+    // AGP 8+/9+ has the AIDL build feature OFF by default: without this,
+    // src/main/aidl is ignored and the generated IPrivilegedShell stub
+    // never exists, so Kotlin fails with "Unresolved reference
+    // 'IPrivilegedShell'" (CI run #4). Must stay enabled.
+    aidl = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {
@@ -80,11 +107,20 @@ dependencies {
   implementation(libs.androidx.graphics.shapes)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
+  // W9.1: LifecycleService for the battery monitor foreground service.
+  implementation(libs.androidx.lifecycle.service)
   implementation(libs.androidx.lifecycle.viewmodel.compose)
   implementation(libs.androidx.navigation.compose)
   implementation(libs.kotlinx.serialization.json)
-  // implementation(libs.androidx.room.ktx)
-  // implementation(libs.androidx.room.runtime)
+  implementation(libs.androidx.room.ktx)
+  implementation(libs.androidx.room.runtime)
+  ksp(libs.androidx.room.compiler)
+  implementation(libs.androidx.work.runtime.ktx)
+  // W10.3: Custom Tabs for the NEIR official-checker web method.
+  implementation(libs.androidx.browser)
+  // W11.1: Shizuku API 13.1.5 (docs/shizuku-notes.md) — Power mode.
+  implementation(libs.dev.rikka.shizuku.api)
+  implementation(libs.dev.rikka.shizuku.provider)
   // implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)

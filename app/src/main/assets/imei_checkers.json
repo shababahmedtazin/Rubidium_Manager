@@ -2,6 +2,7 @@
   {
     "id": "bd_neir",
     "country": "Bangladesh",
+    "countryIso": "bd",
     "name": "Bangladesh NEIR",
     "officialDomain": "neir.btrc.gov.bd",
     "warning": "Use only the official domain; look-alike sites exist.",
