@@ -39,7 +39,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.model.DataUsagePeriod
 import com.shabab.rubidium.data.model.DataUsageSnapshot
 import com.shabab.rubidium.data.model.ResourceState
@@ -214,12 +214,23 @@ fun DataUsageScreen(
                                     color = colors.muted
                                 )
                             }
-                            Numeral(
-                                text = mobileDisplay.first,
-                                unit = mobileDisplay.second,
-                                size = NumeralSize.TITLE_32,
-                                color = colors.ink
-                            )
+                            // W9.4 — Android hides the mobile totals on
+                            // some phones: "—" is unknown, never a zero.
+                            if (data.mobileLimited) {
+                                Numeral(
+                                    text = "—",
+                                    unit = "Limited",
+                                    size = NumeralSize.TITLE_32,
+                                    color = colors.ink
+                                )
+                            } else {
+                                Numeral(
+                                    text = mobileDisplay.first,
+                                    unit = mobileDisplay.second,
+                                    size = NumeralSize.TITLE_32,
+                                    color = colors.ink
+                                )
+                            }
                         }
                     }
 
@@ -236,11 +247,26 @@ fun DataUsageScreen(
 
                     Spacer(Modifier.height(spacing.sm))
 
+                    // W9.4 — when mobile is hidden the "combined" total
+                    // would be a Wi-Fi-only number mislabelled as combined.
                     Text(
-                        text = "${data.period.label} combined: ${Formatters.formatSessionMb(data.wifiTotalMb + data.mobileTotalMb)} (Estimated)",
+                        text = if (data.mobileLimited) {
+                            "${data.period.label} Wi-Fi: ${Formatters.formatSessionMb(data.wifiTotalMb)} (Estimated) · mobile hidden by Android"
+                        } else {
+                            "${data.period.label} combined: ${Formatters.formatSessionMb(data.wifiTotalMb + data.mobileTotalMb)} (Estimated)"
+                        },
                         style = typography.label,
                         color = colors.muted
                     )
+
+                    if (data.mobileLimited) {
+                        Spacer(Modifier.height(spacing.sm))
+                        Text(
+                            text = "Mobile totals are hidden by Android on this phone, so the plan card below is paused — Wi-Fi totals are still live.",
+                            style = typography.label,
+                            color = colors.muted
+                        )
+                    }
                 }
             }
 
@@ -265,6 +291,9 @@ fun DataUsageScreen(
             item(key = "data_usage_plan_card") {
                 DataUsagePlanCard(
                     snapshot = data,
+                    // W9.4 — the plan is mobile-based; with mobile hidden
+                    // its numbers are unknown, so the card is paused.
+                    planEnabled = !data.mobileLimited,
                     limitInput = uiState.limitInput,
                     onLimitChange = viewModel::updateLimitInput,
                     onApplyLimitPreset = viewModel::applyLimitPreset,
@@ -377,7 +406,10 @@ private fun DataUsagePlanCard(
     onApplyLimitPreset: (Float) -> Unit,
     onAdjustCycleDay: (Int) -> Unit,
     onToggleAlert80: (Boolean) -> Unit,
-    onToggleAlert100: (Boolean) -> Unit
+    onToggleAlert100: (Boolean) -> Unit,
+    // W9.4 — false when mobile totals are Limited: the plan's numbers
+    // are unknown, so the card shows "—" and its controls are inert.
+    planEnabled: Boolean = true
 ) {
     val colors = RubidiumTheme.colors
     val spacing = RubidiumTheme.spacing
@@ -391,7 +423,11 @@ private fun DataUsagePlanCard(
     Panel(testTag = "data_usage_plan_card") {
         SectionHeader(
             title = "Mobile Data Plan",
-            actionLabel = "${snapshot.cycleUsedPercent}% of ${snapshot.plan.monthlyLimitGb.toInt()} GB",
+            actionLabel = if (planEnabled) {
+                "${snapshot.cycleUsedPercent}% of ${snapshot.plan.monthlyLimitGb.toInt()} GB"
+            } else {
+                "—"
+            },
             actionColor = when {
                 snapshot.alert100Triggered -> colors.danger
                 snapshot.alert80Triggered -> colors.warn
@@ -412,18 +448,33 @@ private fun DataUsagePlanCard(
                     style = typography.label,
                     color = colors.muted
                 )
-                Numeral(
-                    text = budgetSplit.first,
-                    unit = "${budgetSplit.second}/day",
-                    size = NumeralSize.TITLE_32,
-                    color = colors.ink,
-                    modifier = Modifier.testTag("data_usage_daily_budget")
-                )
-                Text(
-                    text = "${snapshot.cycleDaysRemaining} days remaining · ${Formatters.formatSessionMb(snapshot.cycleMobileUsedMb)} mobile used in cycle",
-                    style = typography.label,
-                    color = colors.muted
-                )
+                if (planEnabled) {
+                    Numeral(
+                        text = budgetSplit.first,
+                        unit = "${budgetSplit.second}/day",
+                        size = NumeralSize.TITLE_32,
+                        color = colors.ink,
+                        modifier = Modifier.testTag("data_usage_daily_budget")
+                    )
+                    Text(
+                        text = "${snapshot.cycleDaysRemaining} days remaining · ${Formatters.formatSessionMb(snapshot.cycleMobileUsedMb)} mobile used in cycle",
+                        style = typography.label,
+                        color = colors.muted
+                    )
+                } else {
+                    Numeral(
+                        text = "—",
+                        unit = "/day",
+                        size = NumeralSize.TITLE_32,
+                        color = colors.ink,
+                        modifier = Modifier.testTag("data_usage_daily_budget")
+                    )
+                    Text(
+                        text = "Mobile plan tracking is paused while Android hides the mobile totals.",
+                        style = typography.label,
+                        color = colors.muted
+                    )
+                }
             }
         }
 
@@ -489,6 +540,7 @@ private fun DataUsagePlanCard(
                     value = limitInput,
                     onValueChange = onLimitChange,
                     singleLine = true,
+                    enabled = planEnabled,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     textStyle = typography.body.copy(color = colors.ink),
                     cursorBrush = SolidColor(colors.appsHue),
@@ -515,7 +567,8 @@ private fun DataUsagePlanCard(
                     selected = snapshot.plan.monthlyLimitGb.toInt() == preset.toInt(),
                     selectedColor = colors.appsHue,
                     testTag = "data_usage_limit_preset_${preset.toInt()}",
-                    onClick = { onApplyLimitPreset(preset) }
+                    // Chip has no enabled param; guard the tap instead.
+                    onClick = { if (planEnabled) onApplyLimitPreset(preset) }
                 )
             }
         }
@@ -549,6 +602,7 @@ private fun DataUsagePlanCard(
                     variant = InkButtonVariant.ICON,
                     icon = Icons.Rounded.Remove,
                     hue = colors.well,
+                    enabled = planEnabled,
                     contentDescription = "Previous day",
                     onClick = { onAdjustCycleDay(-1) }
                 )
@@ -564,6 +618,7 @@ private fun DataUsagePlanCard(
                     variant = InkButtonVariant.ICON,
                     icon = Icons.Rounded.Add,
                     hue = colors.well,
+                    enabled = planEnabled,
                     contentDescription = "Next day",
                     onClick = { onAdjustCycleDay(1) }
                 )
@@ -595,6 +650,7 @@ private fun DataUsagePlanCard(
                 onCheckedChange = onToggleAlert80,
                 testTag = "data_usage_alert_80_switch",
                 onColor = colors.appsHue,
+                enabled = planEnabled,
                 contentDescription = "Alert at 80%"
             )
         }
@@ -624,6 +680,7 @@ private fun DataUsagePlanCard(
                 onCheckedChange = onToggleAlert100,
                 testTag = "data_usage_alert_100_switch",
                 onColor = colors.danger,
+                enabled = planEnabled,
                 contentDescription = "Alert at 100%"
             )
         }

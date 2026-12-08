@@ -3816,14 +3816,21 @@ class HardwareLabTest {
 
     @Test
     fun `Five new Sound and feel audio tests verify headset detection, headset audio routing, headset mic explainer, Limited secondary mics, and FFT loopback check`() {
-        // Verify FFT math directly on synthetic 300 Hz -> 12 kHz broadband sweep vs quiet noise floor
+        // Verify FFT math directly on a synthetic 4 s 300 Hz -> 12 kHz
+        // broadband sweep vs quiet noise floor (4 s matches the live
+        // loopback sweep duration the analysis assumes). Phase is
+        // accumulated, so the sweep is a true log chirp — the naive
+        // sin(2*pi*f(t)*t) form smears energy to 3-5x the intended
+        // frequency and would fail the time-windowed band analysis.
         val quietAmbient = ShortArray(4096) { idx -> if (idx % 2 == 0) 2 else -2 }
-        val sweepLen = AUDIO_TEST_SAMPLE_RATE * 2
+        val sweepLen = AUDIO_TEST_SAMPLE_RATE * 4
+        var sweepPhase = 0.0
         val syntheticSweep = ShortArray(sweepLen) { i ->
             val tFrac = i.toDouble() / sweepLen.toDouble()
             val freq = 300.0 * Math.pow(12_000.0 / 300.0, tFrac)
+            sweepPhase += 2.0 * Math.PI * freq / AUDIO_TEST_SAMPLE_RATE
             val env = Math.sin(Math.PI * tFrac)
-            (Math.sin(2.0 * Math.PI * freq * i / AUDIO_TEST_SAMPLE_RATE) * 0.35 * env * Short.MAX_VALUE)
+            (Math.sin(sweepPhase) * 0.35 * env * Short.MAX_VALUE)
                 .toInt()
                 .toShort()
         }
@@ -3912,9 +3919,13 @@ class HardwareLabTest {
                                         bands = fftFull.bands,
                                         noiseFloorDb = fftFull.noiseFloorDb,
                                         medianSnrDb = fftFull.medianSnrDb,
+                                        peakSnrDb = fftFull.peakSnrDb,
+                                        verdict = fftFull.verdict,
+                                        rollOffFreqHz = fftFull.rollOffFreqHz,
                                         weakRanges = emptyList(),
                                         hasDeadRegion = false,
-                                        signalAboveNoise = true
+                                        signalAboveNoise = true,
+                                        curveCsv = fftFull.curveCsv
                                     ),
                                     initialPermissionOverride = loopbackPerm
                                 )

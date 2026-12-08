@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertDoesNotExist
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
@@ -48,10 +49,10 @@ import com.shabab.rubidium.data.model.ResourceState
 import com.shabab.rubidium.data.model.TestStatus
 import com.shabab.rubidium.data.model.ThemePackIds
 import com.shabab.rubidium.data.model.UsedCheckCatalog
-import com.shabab.rubidium.data.model.UsedCheckEvaluator
+import com.shabab.rubidium.data.model.UsedCheckEngine
+import com.shabab.rubidium.data.model.UsedCheckEngineInput
 import com.shabab.rubidium.data.model.UsedCheckGrade
 import com.shabab.rubidium.data.model.UsedCheckMode
-import com.shabab.rubidium.data.model.UsedCheckPersistedState
 import com.shabab.rubidium.data.model.UsedCheckStatus
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.ambient.LocalAtomicMetalEnvironment
@@ -301,13 +302,19 @@ class UsedCheckTest {
 
     @Test
     fun `battery verdict tiers linked TestScaffold execution and status updates work end to end`() {
-        val goodVerdict = UsedCheckEvaluator.evaluateBatteryVerdict(89, 150)
+        val goodVerdict = UsedCheckEngine.evaluateBatteryVerdict(89, 150)
         assertEquals(BatteryVerdictTier.GOOD, goodVerdict.tier)
-        val fairVerdict = UsedCheckEvaluator.evaluateBatteryVerdict(82, 410)
+        val fairVerdict = UsedCheckEngine.evaluateBatteryVerdict(82, 410)
         assertEquals(BatteryVerdictTier.FAIR, fairVerdict.tier)
-        val replaceVerdict = UsedCheckEvaluator.evaluateBatteryVerdict(74, 720)
+        val replaceVerdict = UsedCheckEngine.evaluateBatteryVerdict(74, 720)
         assertEquals(BatteryVerdictTier.REPLACE_SOON, replaceVerdict.tier)
-        assertTrue(replaceVerdict.ageReplacementNote.contains("100% health"))
+        // W10.4: the replaced-battery note is conditional — a 74% battery gets none.
+        assertTrue(replaceVerdict.ageReplacementNote.isBlank())
+        val noteVerdict = UsedCheckEngine.evaluateBatteryVerdict(99, 410)
+        assertTrue(noteVerdict.ageReplacementNote.contains("100%"))
+        // W10.4: no estimable health is never graded GOOD.
+        val unknownVerdict = UsedCheckEngine.evaluateBatteryVerdict(null, null)
+        assertEquals(BatteryVerdictTier.NEEDS_TEST, unknownVerdict.tier)
 
         val deps = createDeps()
         val vm = deps.createViewModel()
@@ -332,7 +339,9 @@ class UsedCheckTest {
         composeRule.onNode(lazyListMatcher).performScrollToKey("used_check_step_special_battery")
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("used_check_battery_verdict_pill").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("used_check_battery_100_note").performScrollTo().assertIsDisplayed()
+        // W10.4: the fake's 96% / 214 cycles get no replaced-battery note
+        // (the note needs ≥98% health with >300 cycles or an old phone).
+        composeRule.onNodeWithTag("used_check_battery_100_note").assertDoesNotExist()
 
         // Launch Charge test via TestScaffold -> complete with Pass
         composeRule.onNodeWithTag("used_check_charge_test_btn").performScrollTo().performClick()
@@ -358,32 +367,34 @@ class UsedCheckTest {
         // Evaluate pure verdict logic for Grade A, B, C, Avoid
         val allBuyingIds = UsedCheckCatalog.buyingSteps.flatMap { it.items }.map { it.id }
         val allPassed = allBuyingIds.associateWith { UsedCheckStatus.PASS }
-        val gradeA = UsedCheckEvaluator.evaluateBuyerVerdict(
-            persisted = UsedCheckPersistedState(
-                buyingStatuses = allPassed,
-                boxImeiInput = testImei
-            ),
-            savedImei1 = testImei,
-            savedImei2 = "",
-            batteryHealthPercent = 92,
-            batteryCycles = 180,
-            specDifferences = 0,
-            specMatched = true
+        val gradeA = UsedCheckEngine.evaluate(
+            UsedCheckEngineInput(
+                statuses = allPassed,
+                boxImeiInput = testImei,
+                savedImei1 = testImei,
+                savedImei2 = "",
+                batteryHealthPercent = 92,
+                batteryCycles = 180,
+                specMatched = true,
+                specDifferences = 0
+            )
         )
         assertEquals(UsedCheckGrade.A, gradeA.grade)
         assertTrue(gradeA.dealBreakers.isEmpty())
 
-        val gradeB = UsedCheckEvaluator.evaluateBuyerVerdict(
-            persisted = UsedCheckPersistedState(
-                buyingStatuses = allPassed,
-                boxImeiInput = testImei
-            ),
-            savedImei1 = testImei,
-            savedImei2 = "",
-            batteryHealthPercent = 82,
-            batteryCycles = 430,
-            specDifferences = 0,
-            specMatched = true
+        // W10.4 points system: battery 82% alone is −8 (92 → still A),
+        // so grade B needs a skipped check as well (82% + one skip = 87).
+        val gradeB = UsedCheckEngine.evaluate(
+            UsedCheckEngineInput(
+                statuses = allPassed + ("charger" to UsedCheckStatus.SKIPPED),
+                boxImeiInput = testImei,
+                savedImei1 = testImei,
+                savedImei2 = "",
+                batteryHealthPercent = 82,
+                batteryCycles = 430,
+                specMatched = true,
+                specDifferences = 0
+            )
         )
         assertEquals(UsedCheckGrade.B, gradeB.grade)
         assertTrue(gradeB.negotiationPoints.any { it.contains("Battery 82%") })
@@ -426,12 +437,14 @@ class UsedCheckTest {
         val summaryMasked = ConditionReportExporter.buildBuyerPlainTextSummary(docDefault)
         assertFalse("Raw IMEI must not appear by default", summaryMasked.contains(testImei))
 
-        // Export PDF and PNG cleanly
-        val pdfFile = ConditionReportExporter.saveBuyerReport(
-            context = deps.context,
-            document = docDefault,
-            directory = File(deps.context.cacheDir, "buyer_pdf_test")
-        ).getOrThrow()
+        // Export PDF and PNG cleanly (W10.4: the exporters are suspend — IO work).
+        val pdfFile = runBlocking {
+            ConditionReportExporter.saveBuyerReport(
+                context = deps.context,
+                document = docDefault,
+                directory = File(deps.context.cacheDir, "buyer_pdf_test")
+            )
+        }.getOrThrow()
         assertTrue(pdfFile.exists() && pdfFile.length() > 100L)
         assertEquals("%PDF-", pdfFile.readBytes().take(5).toByteArray().toString(Charsets.US_ASCII))
 
@@ -447,11 +460,13 @@ class UsedCheckTest {
         val summaryOptIn = ConditionReportExporter.buildBuyerPlainTextSummary(docOptIn)
         assertTrue("Opted-in buyer report must include raw IMEI", summaryOptIn.contains(testImei))
 
-        val pngFile = ConditionReportExporter.saveBuyerReport(
-            context = deps.context,
-            document = docOptIn,
-            directory = File(deps.context.cacheDir, "buyer_png_test")
-        ).getOrThrow()
+        val pngFile = runBlocking {
+            ConditionReportExporter.saveBuyerReport(
+                context = deps.context,
+                document = docOptIn,
+                directory = File(deps.context.cacheDir, "buyer_png_test")
+            )
+        }.getOrThrow()
         assertTrue(pngFile.exists() && pngFile.length() > 100L)
         val pngMagic = pngFile.readBytes().take(4).map { it.toInt() and 0xFF }
         assertEquals(listOf(0x89, 0x50, 0x4E, 0x47), pngMagic)

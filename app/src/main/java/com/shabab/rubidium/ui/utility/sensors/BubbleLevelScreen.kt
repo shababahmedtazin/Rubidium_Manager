@@ -1,5 +1,6 @@
 package com.shabab.rubidium.ui.utility.sensors
 
+import android.content.res.Configuration
 import android.hardware.Sensor
 import android.hardware.SensorManager
 import androidx.compose.foundation.Canvas
@@ -21,8 +22,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -32,8 +36,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import com.shabab.rubidium.data.PreferencesRepository
+import com.shabab.rubidium.data.UtilitySettings
+import com.shabab.rubidium.data.UtilitySettingsStore
 import com.shabab.rubidium.data.model.InstrumentPreferences
 import com.shabab.rubidium.data.model.SimulatedAvailability
+import com.shabab.rubidium.data.real.utility.bubbleAngles
+import com.shabab.rubidium.data.real.utility.bubbleOffsetFraction
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.InkButton
 import com.shabab.rubidium.ui.design.components.InkButtonVariant
@@ -48,9 +56,9 @@ import com.shabab.rubidium.ui.design.shapes.RubidiumShape
 import com.shabab.rubidium.ui.utility.UtilityExportFooter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.atan2
 import kotlin.math.hypot
 
 enum class BubbleLevelAxisMode(val label: String) {
@@ -73,20 +81,33 @@ fun BubbleLevelScreen(
     val sizes = RubidiumTheme.sizes
     val typography = RubidiumTheme.typography
     val triggerHaptic = rememberInstrumentHaptic()
+    val appContext = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    val isPortrait =
+        LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
 
     var prefs by remember { mutableStateOf(InstrumentPreferences()) }
     LaunchedEffect(preferencesRepository) {
         preferencesRepository?.preferences?.collectLatest { prefs = it }
     }
 
+    // W4.6 — zero offsets persisted per orientation (DataStore), so a
+    // calibration on a table survives an app restart.
+    val utilityStore = remember(appContext) { UtilitySettingsStore(appContext) }
+    var utilitySettings by remember { mutableStateOf(UtilitySettings()) }
+    LaunchedEffect(utilityStore) {
+        utilityStore.settings.collectLatest { utilitySettings = it }
+    }
+
     var mode by rememberSaveable { mutableStateOf(BubbleLevelAxisMode.TWO_AXIS) }
     var rawXDeg by remember { mutableFloatStateOf(0f) }
     var rawYDeg by remember { mutableFloatStateOf(0f) }
-    var offsetXDeg by rememberSaveable { mutableFloatStateOf(0f) }
-    var offsetYDeg by rememberSaveable { mutableFloatStateOf(0f) }
     var isHeld by rememberSaveable { mutableStateOf(false) }
     var hasSample by remember { mutableStateOf(false) }
     var showLoading by remember(isLoadingOverride) { mutableStateOf(isLoadingOverride) }
+    // W4.6 — accelerometer fallback low-pass state (alpha 0.1).
+    val filteredAccel = remember { FloatArray(3) }
+    var accelSeeded by remember { mutableStateOf(false) }
 
     val sensor = rememberThrottledSensor(
         sensorTypes = listOf(Sensor.TYPE_GRAVITY, Sensor.TYPE_ACCELEROMETER),
@@ -95,12 +116,22 @@ fun BubbleLevelScreen(
         onThrottledUiTick = { event ->
             showLoading = false
             if (!isHeld && event.values.size >= 3) {
-                val gx = event.values[0]
-                val gy = event.values[1]
-                val gz = event.values[2]
-                val norm = hypot(hypot(gx, gy), gz).coerceAtLeast(0.001f)
-                val pitch = Math.toDegrees(atan2(gy.toDouble(), hypot(gx, gz).toDouble())).toFloat()
-                val roll = Math.toDegrees(atan2(-gx.toDouble(), norm.toDouble())).toFloat()
+                // W4.6 — gravity first; accelerometer fallback low-pass
+                // (alpha 0.1) strips hand jitter the gravity sensor removes.
+                val vec: FloatArray = if (event.sensor.type == Sensor.TYPE_GRAVITY) {
+                    event.values.copyOfRange(0, 3)
+                } else {
+                    if (!accelSeeded) {
+                        System.arraycopy(event.values, 0, filteredAccel, 0, 3)
+                        accelSeeded = true
+                    } else {
+                        for (i in 0..2) {
+                            filteredAccel[i] += 0.1f * (event.values[i] - filteredAccel[i])
+                        }
+                    }
+                    filteredAccel
+                }
+                val (roll, pitch) = bubbleAngles(vec[0], vec[1], vec[2])
                 rawXDeg = roll
                 rawYDeg = pitch
                 hasSample = true
@@ -118,11 +149,28 @@ fun BubbleLevelScreen(
         }
     }
 
+    val offsetXDeg = if (isPortrait) utilitySettings.bubbleOffsetPortraitX
+        else utilitySettings.bubbleOffsetLandscapeX
+    val offsetYDeg = if (isPortrait) utilitySettings.bubbleOffsetPortraitY
+        else utilitySettings.bubbleOffsetLandscapeY
+
     val xDeg = rawXDeg - offsetXDeg
     val yDeg = rawYDeg - offsetYDeg
     val combinedDeg = hypot(xDeg, yDeg)
     val isLevel = combinedDeg <= 1.2f
     val accent = colors.filesHue
+
+    // W4.6 — haptic tick once when the surface becomes truly flat
+    // (|angle| < 0.5°), re-armed when it tilts away again.
+    var flatTicked by remember { mutableStateOf(false) }
+    LaunchedEffect(combinedDeg) {
+        if (combinedDeg < 0.5f && !flatTicked) {
+            triggerHaptic(true)
+            flatTicked = true
+        } else if (combinedDeg >= 0.5f) {
+            flatTicked = false
+        }
+    }
 
     val reportText = remember(xDeg, yDeg, combinedDeg, mode, isHeld) {
         buildString {
@@ -240,12 +288,15 @@ fun BubbleLevelScreen(
                         onClick = {
                             triggerHaptic(false)
                             if (offsetXDeg == 0f && offsetYDeg == 0f) {
-                                offsetXDeg = rawXDeg
-                                offsetYDeg = rawYDeg
+                                // W4.6 — persist the zero for this orientation.
+                                scope.launch {
+                                    utilityStore.saveBubbleOffset(isPortrait, rawXDeg, rawYDeg)
+                                }
                                 onShowSnackbar("Zeroed level to current angle")
                             } else {
-                                offsetXDeg = 0f
-                                offsetYDeg = 0f
+                                scope.launch {
+                                    utilityStore.saveBubbleOffset(isPortrait, 0f, 0f)
+                                }
                                 onShowSnackbar("Restored factory zero")
                             }
                         },
@@ -303,9 +354,10 @@ private fun FlatBubbleCanvas(
                 drawCircle(color = wellColor, radius = radius, center = Offset(cx, cy))
                 drawCircle(color = inkColor, radius = radius, center = Offset(cx, cy), style = Stroke(width = strokePx))
                 drawCircle(color = inkColor, radius = radius * 0.24f, center = Offset(cx, cy), style = Stroke(width = strokePx))
-                val maxTilt = 30f
-                val bx = cx + (xDeg / maxTilt).coerceIn(-0.85f, 0.85f) * radius * 0.78f
-                val by = cy + (yDeg / maxTilt).coerceIn(-0.85f, 0.85f) * radius * 0.78f
+                // W4.6 — 2-axis bubble travel: angle/10° (was /30°), so a
+                // 10° tilt puts the bubble at the rim, as the spec asks.
+                val bx = cx + bubbleOffsetFraction(xDeg) * radius * 0.78f
+                val by = cy + bubbleOffsetFraction(yDeg) * radius * 0.78f
                 drawCircle(color = bubbleColor, radius = radius * 0.16f, center = Offset(bx, by))
             }
             BubbleLevelAxisMode.HORIZONTAL -> {

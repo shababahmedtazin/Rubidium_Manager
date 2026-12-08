@@ -55,7 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.model.LabAvailability
 import com.shabab.rubidium.domain.tools.ToolEntry
 import com.shabab.rubidium.domain.tools.ToolVisualKind

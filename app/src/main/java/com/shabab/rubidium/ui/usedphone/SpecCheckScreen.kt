@@ -1,5 +1,6 @@
 package com.shabab.rubidium.ui.usedphone
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -33,11 +34,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
+import com.shabab.rubidium.R
 import com.shabab.rubidium.data.model.ResourceState
 import com.shabab.rubidium.data.model.SpecCheckLed
 import com.shabab.rubidium.data.model.SpecCheckRow
@@ -64,6 +66,7 @@ fun SpecCheckScreen(
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val colors = RubidiumTheme.colors
     val spacing = RubidiumTheme.spacing
     val sizes = RubidiumTheme.sizes
@@ -75,6 +78,24 @@ fun SpecCheckScreen(
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { msg -> onShowSnackbar(msg) }
+    }
+
+    // W10.4 — "Report this model" opens a share chooser with the
+    // prefilled text (model code + detected values, no IMEI).
+    LaunchedEffect(viewModel) {
+        viewModel.shareEvents.collect { text ->
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+                putExtra(Intent.EXTRA_SUBJECT, "Rubidium reference-spec report")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(
+                Intent.createChooser(intent, "Report this model").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+        }
     }
 
     InkLazyScaffold(
@@ -232,6 +253,16 @@ fun SpecCheckScreen(
                                     style = typography.label,
                                     color = mutedFg
                                 )
+                                Spacer(Modifier.height(spacing.xs))
+                                Text(
+                                    text = if (matched.verified) {
+                                        "Reference verified: ${matched.verifiedSource}"
+                                    } else {
+                                        "Reference unverified — values are a guide, not official"
+                                    },
+                                    style = typography.label,
+                                    color = mutedFg
+                                )
                             }
                         }
                     }
@@ -260,7 +291,7 @@ fun SpecCheckScreen(
         InfoSheet(
             title = "Spec Authenticity Data Source",
             subtitle = "Local reference catalog",
-            explanation = "Official reference specifications are loaded offline from assets/reference_specs.json (5 bundled demo entries). Usable RAM and NAND storage are marked Estimated and allow standard system partition and kernel carveout rounding tolerances (~10–25%).",
+            explanation = "Official reference specifications are loaded offline from assets/reference_specs.json (5 bundled entries: Pixel 8, Galaxy S24 Ultra, Nothing Phone (2), OnePlus 12, Nothing Phone (4a) — each verified against GSMArena / PhoneArena on 2026-12-06). An entry without verification is never presented as a real reference. Usable RAM and NAND storage are marked Estimated and allow standard system partition and kernel carveout rounding tolerances (~10–25%).",
             onDismiss = { showInfoSheet = false }
         )
     }

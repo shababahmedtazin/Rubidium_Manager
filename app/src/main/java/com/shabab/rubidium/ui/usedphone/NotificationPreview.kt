@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.shabab.rubidium.data.real.battery.monitor.MonitorFormatter
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.Panel
 import com.shabab.rubidium.ui.design.components.SignalDot
@@ -92,7 +93,15 @@ data class BatteryMonitorConfig(
 fun NotificationPreview(
     config: BatteryMonitorConfig,
     modifier: Modifier = Modifier,
-    accent: Color = RubidiumTheme.colors.hardwareHue
+    accent: Color = RubidiumTheme.colors.hardwareHue,
+    /**
+     * W9.2 — the exact model the foreground service posts, built by the
+     * SAME MonitorFormatter from the same live data. The preview renders
+     * this (never the hardcoded samples): the collapsed line, the
+     * expanded rows and the status-bar badge all come from [model].
+     * Null until the first live read — then "—" values, never samples.
+     */
+    model: MonitorFormatter.NotificationModel? = null
 ) {
     val colors = RubidiumTheme.colors
     val radii = RubidiumTheme.radii
@@ -100,11 +109,12 @@ fun NotificationPreview(
     val typography = RubidiumTheme.typography
 
     val selectedRows = config.orderedSelectedMetrics
-    val collapsedLine = if (selectedRows.isEmpty()) {
-        "No metrics selected — toggle content switches below"
-    } else {
-        selectedRows.joinToString(" · ") { it.sampleCompactValue }
+    val collapsedLine = when {
+        selectedRows.isEmpty() -> "No metrics selected — toggle content switches below"
+        model != null -> model.collapsedLine
+        else -> "Collecting data…"
     }
+    val statusBarBadge = model?.iconText ?: config.statusBarIcon.previewBadge
 
     Panel(
         modifier = modifier.testTag("notification_preview_panel"),
@@ -127,7 +137,7 @@ fun NotificationPreview(
                 )
             }
             LabPill(
-                text = if (config.showNotification) "Icon: ${config.statusBarIcon.previewBadge}" else "Off",
+                text = if (config.showNotification) "Icon: $statusBarBadge" else "Off",
                 hue = if (config.showNotification) accent else colors.well,
                 testTag = "notification_preview_icon_pill"
             )
@@ -175,7 +185,7 @@ fun NotificationPreview(
         )
         Spacer(Modifier.height(spacing.xs))
         NotificationCardFrame(
-            statusBarBadge = config.statusBarIcon.previewBadge,
+            statusBarBadge = statusBarBadge,
             headerMeta = "${config.updateInterval.label} · ${if (config.showOnLockScreen) "Lock screen" else "Unlocked"}",
             expanded = false,
             accent = accent,
@@ -201,9 +211,10 @@ fun NotificationPreview(
         )
         Spacer(Modifier.height(spacing.xs))
         NotificationCardFrame(
-            statusBarBadge = config.statusBarIcon.previewBadge,
+            statusBarBadge = statusBarBadge,
             headerMeta = buildString {
-                append("64% · every ")
+                append(model?.levelPercent?.let { "$it%" } ?: "—%")
+                append(" · every ")
                 append(config.updateInterval.label)
                 if (config.startOnBoot) append(" · Boot")
             },
@@ -217,6 +228,42 @@ fun NotificationPreview(
                     style = typography.label,
                     color = colors.muted
                 )
+            } else if (model != null) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(spacing.xs)
+                ) {
+                    model.expandedLines.forEachIndexed { index, line ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("notification_preview_row_${line.key}"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = line.label,
+                                style = typography.label,
+                                color = colors.muted,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = spacing.sm),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = line.expandedValue,
+                                style = typography.body,
+                                color = colors.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (index < model.expandedLines.lastIndex) {
+                            HorizontalDivider(color = colors.well)
+                        }
+                    }
+                }
             } else {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -241,7 +288,7 @@ fun NotificationPreview(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = metric.sampleExpandedValue,
+                                text = MonitorFormatter.MISSING,
                                 style = typography.body,
                                 color = colors.ink,
                                 maxLines = 1,

@@ -3,6 +3,8 @@ package com.shabab.rubidium.ui.utility
 import android.content.Context
 import android.hardware.Sensor
 import android.hardware.SensorManager
+import android.os.Build
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -57,11 +59,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shabab.rubidium.data.TestRepository
+import com.shabab.rubidium.data.model.TestResult
+import com.shabab.rubidium.data.model.TestStatus
 import com.shabab.rubidium.ui.design.RubidiumTheme
 import com.shabab.rubidium.ui.design.components.Chip
 import com.shabab.rubidium.ui.design.components.Dialog
@@ -85,7 +91,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import java.util.Locale
+
+/** Minimal view of assets/reference_specs.json for the IP-rating pre-fill. */
+@Serializable
+private data class ReferenceIpSpec(
+    val modelCode: String = "",
+    val ipRating: String? = null
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -93,7 +108,8 @@ fun WaterTestScreen(
     onBack: () -> Unit,
     onShowSnackbar: (String) -> Unit,
     modifier: Modifier = Modifier,
-    barometerUnsupportedOverride: Boolean? = null
+    barometerUnsupportedOverride: Boolean? = null,
+    testRepository: TestRepository? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -133,12 +149,21 @@ fun WaterTestScreen(
 
     var baselineMeanHpa by remember { mutableFloatStateOf(SensorManager.PRESSURE_STANDARD_ATMOSPHERE) }
     var baselineStdDevHpa by remember { mutableFloatStateOf(0f) }
+    /** W4.7 — baseline failure message; set instead of advancing to trials. */
+    var baselineFailure by remember { mutableStateOf<String?>(null) }
 
     var currentTrialNumber by remember { mutableIntStateOf(1) }
     var isSettlingBetweenTrials by remember { mutableStateOf(false) }
     var phaseProgress by remember { mutableFloatStateOf(0f) }
     var phaseRemainingSec by remember { mutableIntStateOf(3) }
     val recordedTrials = remember { mutableStateListOf<TrialMeasurement>() }
+    /** W4.7 — per-trial (re-)baseline; trial 1 uses the initial baseline. */
+    var currentTrialBaselineHpa by remember { mutableFloatStateOf(SensorManager.PRESSURE_STANDARD_ATMOSPHERE) }
+    var currentTrialBaselineStdHpa by remember { mutableFloatStateOf(0f) }
+    /** W4.7 — settle-phase samples with uptime timestamps, for re-baselining. */
+    val settleSamples = remember { mutableStateListOf<Pair<Long, Float>>() }
+    /** W4.7 — uptime millis when both thumbs first touched down this trial. */
+    var trialTouchDownMillis by remember { mutableStateOf<Long?>(null) }
 
     var finalResult by remember { mutableStateOf<WaterTestResult?>(null) }
     var comparedBaseline by remember { mutableStateOf<SavedWaterTestBaseline?>(null) }
@@ -164,12 +189,40 @@ fun WaterTestScreen(
                 if (chartSamples.size > WaterTestConfig.CHART_MAX_POINTS) {
                     chartSamples.removeAt(0)
                 }
-                if (phase == WaterTestPhase.BASELINE ||
-                    (phase == WaterTestPhase.PRESS_TRIAL && !isSettlingBetweenTrials)
-                ) {
-                    activeWindowSamples.add(hpa)
+                when {
+                    phase == WaterTestPhase.BASELINE -> activeWindowSamples.add(hpa)
+                    phase == WaterTestPhase.PRESS_TRIAL && isSettlingBetweenTrials -> {
+                        // W4.7 — settle samples feed the quick re-baseline.
+                        settleSamples.add(SystemClock.uptimeMillis() to hpa)
+                    }
+                    phase == WaterTestPhase.PRESS_TRIAL -> {
+                        // W4.7 — trial starts on both-thumbs touch; ignore
+                        // the first 200 ms after touch-down (press spike).
+                        val touchDown = trialTouchDownMillis
+                        if (touchDown != null &&
+                            SystemClock.uptimeMillis() >= touchDown + WaterTestConfig.TOUCH_IGNORE_MS
+                        ) {
+                            activeWindowSamples.add(hpa)
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    // W4.7 — accelerometer flat/still pre-check, registered only while
+    // the baseline phase runs (SENSOR_DELAY_UI is plenty for stillness).
+    val baselineAccelZ = remember { mutableStateListOf<Float>() }
+    val hasAccelerometer = remember(sensorManager) {
+        sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null
+    }
+    rememberUtilityLifecycleSensor(
+        sensorTypes = listOf(Sensor.TYPE_ACCELEROMETER),
+        samplingPeriodUs = SensorManager.SENSOR_DELAY_UI,
+        enabled = !isUnsupported && phase == WaterTestPhase.BASELINE && baselineFailure == null
+    ) { event ->
+        if (event.sensor.type == Sensor.TYPE_ACCELEROMETER && event.values.size >= 3) {
+            baselineAccelZ.add(event.values[2])
         }
     }
 
@@ -180,6 +233,8 @@ fun WaterTestScreen(
         when (phase) {
             WaterTestPhase.BASELINE -> {
                 activeWindowSamples.clear()
+                baselineAccelZ.clear()
+                baselineFailure = null
                 phaseProgress = 0f
                 val totalMs = WaterTestConfig.BASELINE_SAMPLE_DURATION_MS
                 val stepMs = 50L
@@ -197,19 +252,58 @@ fun WaterTestScreen(
                 } else {
                     emptyList()
                 }
-                val (mean, std) = WaterTestEngine.computeMeanAndStd(samples)
-                baselineMeanHpa = if (samples.isNotEmpty()) mean else livePressureHpa
+                // W4.7 — baseline is the median (robust to a stray sample).
+                val (_, std) = WaterTestEngine.computeMeanAndStd(samples)
+                baselineMeanHpa = if (samples.isNotEmpty()) {
+                    WaterTestEngine.median(samples)
+                } else {
+                    livePressureHpa
+                }
                 baselineStdDevHpa = std
+                currentTrialBaselineHpa = baselineMeanHpa
+                currentTrialBaselineStdHpa = std
                 recordedTrials.clear()
                 currentTrialNumber = 1
                 isSettlingBetweenTrials = false
-                triggerHaptic(true)
-                phase = WaterTestPhase.PRESS_TRIAL
+                // W4.7 — flat/still/noise gates, enforced (was text only).
+                val failure = when {
+                    samples.isEmpty() -> "No barometer samples arrived — try again."
+                    std > WaterTestConfig.NOISE_STD_MAX_HPA ->
+                        String.format(
+                            Locale.US,
+                            "Too much movement/noise, retry — baseline varied %.3f hPa (limit %.2f).",
+                            std, WaterTestConfig.NOISE_STD_MAX_HPA
+                        )
+                    hasAccelerometer && baselineAccelZ.size >= 3 -> {
+                        val (zMean, zStd) = WaterTestEngine.computeMeanAndStd(baselineAccelZ.toList())
+                        when {
+                            kotlin.math.abs(zMean - WaterTestConfig.FLAT_Z_MEAN_MS2) >
+                                WaterTestConfig.FLAT_Z_TOLERANCE_MS2 ->
+                                "Phone is not flat — lay it face-up on a table and retry."
+                            zStd >= WaterTestConfig.STILL_ACCEL_STD_MAX_MS2 ->
+                                String.format(
+                                    Locale.US,
+                                    "Phone moved during the baseline (shake %.2f m/s²) — hold it still and retry.",
+                                    zStd
+                                )
+                            else -> null
+                        }
+                    }
+                    else -> null
+                }
+                if (failure != null) {
+                    baselineFailure = failure
+                    triggerHaptic(false)
+                } else {
+                    triggerHaptic(true)
+                    phase = WaterTestPhase.PRESS_TRIAL
+                }
             }
 
             WaterTestPhase.PRESS_TRIAL -> {
                 if (isSettlingBetweenTrials) {
                     phaseProgress = 0f
+                    settleSamples.clear()
                     val settleMs = WaterTestConfig.TRIAL_SETTLE_DURATION_MS
                     var elapsed = 0L
                     while (elapsed < settleMs) {
@@ -217,11 +311,26 @@ fun WaterTestScreen(
                         elapsed += 50L
                         phaseProgress = (elapsed.toFloat() / settleMs).coerceIn(0f, 1f)
                     }
+                    // W4.7 — quick re-baseline from the last 1 s of settle.
+                    val cutoff = SystemClock.uptimeMillis() - WaterTestConfig.REBASELINE_WINDOW_MS
+                    val recent = settleSamples.filter { it.first >= cutoff }.map { it.second }
+                    if (recent.size >= WaterTestConfig.MIN_VALID_SAMPLES_PER_PHASE) {
+                        val (reMean, reStd) = WaterTestEngine.computeMeanAndStd(recent)
+                        currentTrialBaselineHpa = WaterTestEngine.median(recent)
+                        currentTrialBaselineStdHpa = reStd
+                    }
                     isSettlingBetweenTrials = false
                     triggerHaptic(true)
                 } else {
                     activeWindowSamples.clear()
+                    trialTouchDownMillis = null
                     phaseProgress = 0f
+                    phaseRemainingSec = 3
+                    // W4.7 — the trial window starts only when both thumbs
+                    // are down on the circles (pointer count ≥ 2).
+                    while (trialTouchDownMillis == null) {
+                        delay(50L)
+                    }
                     val totalMs = WaterTestConfig.PRESS_TRIAL_DURATION_MS
                     var elapsed = 0L
                     while (elapsed < totalMs) {
@@ -232,21 +341,46 @@ fun WaterTestScreen(
                     }
                     val trial = WaterTestEngine.buildTrialMeasurement(
                         trialNumber = currentTrialNumber,
-                        baselineHpa = baselineMeanHpa,
-                        samples = activeWindowSamples.toList()
+                        baselineHpa = currentTrialBaselineHpa,
+                        samples = activeWindowSamples.toList(),
+                        baselineStdDevHpa = currentTrialBaselineStdHpa
                     )
                     recordedTrials.add(trial)
+                    trialTouchDownMillis = null
                     triggerHaptic(true)
 
                     if (currentTrialNumber < WaterTestConfig.REQUIRED_TRIALS_COUNT) {
                         currentTrialNumber += 1
                         isSettlingBetweenTrials = true
                     } else {
-                        finalResult = WaterTestEngine.evaluateResult(
+                        val result = WaterTestEngine.evaluateResult(
                             baselineHpa = baselineMeanHpa,
                             baselineStdDevHpa = baselineStdDevHpa,
                             trials = recordedTrials.toList(),
                             ipRating = selectedIpRating
+                        )
+                        finalResult = result
+                        // W4.7 — write the suite TestResult (intact→Pass,
+                        // weak→Fail, inconclusive→Skipped).
+                        testRepository?.saveResult(
+                            TestResult(
+                                testId = "water_resistance",
+                                status = when (result.verdict) {
+                                    WaterTestVerdict.SEAL_INTACT -> TestStatus.PASS
+                                    WaterTestVerdict.WEAK_RESPONSE -> TestStatus.FAIL
+                                    WaterTestVerdict.INCONCLUSIVE -> TestStatus.SKIPPED
+                                },
+                                timestamp = result.measuredAtMillis,
+                                note = result.verdict.label,
+                                measuredValues = mapOf(
+                                    "baselineHpa" to String.format(Locale.US, "%.2f", result.baselineHpa),
+                                    "baselineStdHpa" to String.format(Locale.US, "%.3f", result.baselineStdDevHpa),
+                                    "medianRiseHpa" to String.format(Locale.US, "%.3f", result.medianRiseHpa),
+                                    "averageRiseHpa" to String.format(Locale.US, "%.3f", result.averageRiseHpa)
+                                ) + result.trials.mapIndexed { idx, t ->
+                                    "trial${idx + 1}RiseHpa" to String.format(Locale.US, "%.3f", t.riseHpa)
+                                }.toMap()
+                            )
                         )
                         phase = WaterTestPhase.RESULT
                     }
@@ -254,6 +388,42 @@ fun WaterTestScreen(
             }
 
             else -> Unit
+        }
+    }
+
+    // W4.7 — no barometer → record NotSupported once.
+    LaunchedEffect(isUnsupported) {
+        if (isUnsupported) {
+            testRepository?.saveResult(
+                TestResult(
+                    testId = "water_resistance",
+                    status = TestStatus.NOT_SUPPORTED,
+                    timestamp = System.currentTimeMillis(),
+                    note = "No barometer (TYPE_PRESSURE) on this device"
+                )
+            )
+        }
+    }
+
+    // W4.7 — IP rating pre-fill from assets/reference_specs.json by model.
+    var ipPrefillDone by rememberSaveable { mutableStateOf(false) }
+    var ipPrefillNote by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        if (ipPrefillDone) return@LaunchedEffect
+        ipPrefillDone = true
+        val match = runCatching {
+            val json = Json { ignoreUnknownKeys = true }
+            val text = context.assets.open("reference_specs.json").bufferedReader().use { it.readText() }
+            json.decodeFromString<List<ReferenceIpSpec>>(text)
+                .firstOrNull { it.modelCode.equals(Build.MODEL, ignoreCase = true) }
+                ?.ipRating
+        }.getOrNull()
+        val option = match?.let { label ->
+            IpRatingOption.entries.firstOrNull { it.label.equals(label, ignoreCase = true) }
+        }
+        if (option != null && option != selectedIpRating) {
+            selectedIpRating = option
+            ipPrefillNote = "Pre-filled ${option.label} for ${Build.MODEL} (reference specs)"
         }
     }
 
@@ -315,8 +485,9 @@ fun WaterTestScreen(
             } else if (phase == WaterTestPhase.RESULT && finalResult != null) {
                 val res = finalResult!!
                 Numeral(
-                    text = String.format(Locale.US, "+%.2f", res.averageRiseHpa),
-                    unit = "hPa avg",
+                    // W4.7 — verdict is judged on the median rise.
+                    text = String.format(Locale.US, "+%.2f", res.medianRiseHpa),
+                    unit = "hPa median",
                     size = NumeralSize.DISPLAY_72,
                     color = fg,
                     modifier = Modifier.testTag("water_test_result_numeral")
@@ -451,6 +622,16 @@ fun WaterTestScreen(
                                     )
                                 }
                             }
+                            // W4.7 — pre-fill note (reference_specs.json).
+                            ipPrefillNote?.let { note ->
+                                Spacer(Modifier.height(spacing.xs))
+                                Text(
+                                    text = note,
+                                    style = typography.label,
+                                    color = colors.muted,
+                                    modifier = Modifier.testTag("water_test_ip_prefill_note")
+                                )
+                            }
                         }
                     }
 
@@ -531,6 +712,34 @@ fun WaterTestScreen(
                         )
                     }
 
+                    // W4.7 — flat/still/noise gate failure: explain and retry.
+                    baselineFailure?.let { failure ->
+                        item(key = "baseline_failure") {
+                            Panel(
+                                hue = colors.danger,
+                                testTag = "water_test_baseline_failure_panel"
+                            ) {
+                                Text(
+                                    text = failure,
+                                    style = typography.body,
+                                    color = colors.ink
+                                )
+                                Spacer(Modifier.height(spacing.md))
+                                InkButton(
+                                    text = "Retry baseline",
+                                    testTag = "water_test_retry_baseline_btn",
+                                    variant = InkButtonVariant.SIGNAL,
+                                    hue = accent,
+                                    onClick = {
+                                        baselineFailure = null
+                                        runSessionId += 1L
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+
                     item(key = "baseline_cancel") {
                         InkButton(
                             text = "Cancel",
@@ -565,6 +774,8 @@ fun WaterTestScreen(
                             Text(
                                 text = if (isSettlingBetweenTrials) {
                                     "Release thumbs briefly…"
+                                } else if (trialTouchDownMillis == null) {
+                                    "Place both thumbs on the circles — the 3-second trial starts when both are down"
                                 } else {
                                     "Press firmly with both thumbs on the two marked circles for 3 seconds"
                                 },
@@ -589,7 +800,22 @@ fun WaterTestScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = spacing.md),
+                                    .padding(vertical = spacing.md)
+                                    // W4.7 — trial starts when both thumbs are
+                                    // down (pointer count ≥ 2 on this row).
+                                    .pointerInput(phase, currentTrialNumber, isSettlingBetweenTrials) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val downCount = event.changes.count { it.pressed }
+                                                if (downCount >= 2 && trialTouchDownMillis == null &&
+                                                    phase == WaterTestPhase.PRESS_TRIAL && !isSettlingBetweenTrials
+                                                ) {
+                                                    trialTouchDownMillis = SystemClock.uptimeMillis()
+                                                }
+                                            }
+                                        }
+                                    },
                                 horizontalArrangement = Arrangement.SpaceEvenly,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -609,8 +835,10 @@ fun WaterTestScreen(
                             Text(
                                 text = if (isSettlingBetweenTrials) {
                                     "Letting internal pressure settle back to ${String.format(Locale.US, "%.2f", baselineMeanHpa)} hPa"
+                                } else if (trialTouchDownMillis == null) {
+                                    "Waiting for both thumbs…"
                                 } else {
-                                    "Live rise above baseline: ${String.format(Locale.US, "%+.3f", livePressureHpa - baselineMeanHpa)} hPa"
+                                    "Live rise above baseline: ${String.format(Locale.US, "%+.3f", livePressureHpa - currentTrialBaselineHpa)} hPa"
                                 },
                                 style = typography.label,
                                 color = colors.muted,
@@ -657,8 +885,8 @@ fun WaterTestScreen(
                                     verticalArrangement = Arrangement.Center
                                 ) {
                                     Numeral(
-                                        text = String.format(Locale.US, "+%.3f", result.averageRiseHpa),
-                                        unit = "hPa avg rise",
+                                        text = String.format(Locale.US, "+%.3f", result.medianRiseHpa),
+                                        unit = "hPa median rise",
                                         size = NumeralSize.TITLE_32,
                                         color = colors.ink,
                                         modifier = Modifier.testTag("water_test_avg_rise_numeral")
